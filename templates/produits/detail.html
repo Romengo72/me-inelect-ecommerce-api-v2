@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+
+{% block title %}Nos produits{% endblock %}
+
+{% block content %}
+    <h1>{{ produit.nom }}</h1>
+
+    {% if produit.image %}
+        <img src="{{ produit.image.url }}" width="300">
+    {% endif %}
+
+    <p><strong>Prix :</strong> {{ produit.prix }} €</p>
+    <p><strong>Description :</strong> {{ produit.description }}</p>
+    <p><strong>Stock :</strong> {{ produit.stock }}</p>
+
+    <!-- FORMULAIRE D'AJOUT AU PANIER -->
+    {% if produit.stock > 0 %}
+        <form action="{% url 'panier:ajouter' produit.id %}" method="post">
+            {% csrf_token %}
+            <label for="quantite">Quantité :</label>
+            <input type="number" name="quantite" id="quantite" value="1" min="1" max="{{ produit.stock }}">
+            <button type="submit">Ajouter au panier</button>
+        </form>
+    {% else %}
+        <p style="color: red;">Rupture de stock</p>
+    {% endif %}
+
+    <p><a href="{% url 'produits:liste' %}">Retour aux produits</a></p>
+    <p><a href="{% url 'panier:afficher' %}">Voir mon panier</a></p>
+{% endblock %}

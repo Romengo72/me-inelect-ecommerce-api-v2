@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+
+{% block title %}Nos produits{% endblock %}
+
+{% block content %}
+    <h1>Connexion</h1>
+
+    {% if messages %}
+        {% for message in messages %}
+            <p style="color: red;">{{ message }}</p>
+        {% endfor %}
+    {% endif %}
+
+    {% if form.errors %}
+        <p style="color: red;">Nom d'utilisateur ou mot de passe incorrect.</p>
+    {% endif %}
+
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">Se connecter</button>
+    </form>
+
+    <p>Pas encore de compte ? <a href="{% url 'comptes:inscription' %}">Inscrivez-vous</a></p>
+    <p><a href="{% url 'produits:liste' %}">Retour à l'accueil</a></p>
+{% endblock %}

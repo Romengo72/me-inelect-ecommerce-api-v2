@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>{% block title %}Ma boutique{% endblock %}</title>
+</head>
+<body>
+    <header>
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ccc; padding: 10px;">
+            <h1><a href="{% url 'produits:liste' %}">Ma Boutique</a></h1>
+            <div>
+                {% if user.is_authenticated %}
+                    Bonjour {{ user.first_name }} !
+                    <a href="{% url 'comptes:profil' %}">Mon profil</a>
+                    <form action="{% url 'comptes:logout' %}" method="post" style="display: inline;">
+                        {% csrf_token %}
+                        <button type="submit" style="background: none; border: none; color: blue; cursor: pointer; text-decoration: underline;">
+                            Déconnexion
+                        </button>
+                    </form>
+                    <a href="{% url 'panier:afficher' %}">🛒 Panier</a>
+                {% else %}
+                    <a href="{% url 'comptes:login' %}">Connexion</a>
+                    <a href="{% url 'comptes:inscription' %}">Inscription</a>
+                    <a href="{% url 'panier:afficher' %}">🛒 Panier</a>
+                {% endif %}
+            </div>
+        </div>
+    </header>
+
+    <main style="padding: 20px;">
+        {% block content %}
+        {% endblock %}
+    </main>
+</body>
+</html>

@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+
+{% block title %}Nos produits{% endblock %}
+
+{% block content %}
+    <h1>Mon panier</h1>
+
+    {% if messages %}
+        {% for message in messages %}
+            <p style="color: red;">{{ message }}</p>
+        {% endfor %}
+    {% endif %}
+
+    {% if items %}
+        <table border="1" cellpadding="10">
+            <thead>
+                <tr>
+                    <th>Produit</th>
+                    <th>Prix unitaire</th>
+                    <th>Quantité</th>
+                    <th>Total</th>
+                    <th>Actions</th>
+                </thead>
+            <tbody>
+                {% for item in items %}
+                <tr>
+                    <td>{{ item.produit.nom }}</td>
+                    <td>{{ item.produit.prix }} €</td>
+                    <td>
+                        {{ item.quantite }}
+                        <a href="{% url 'panier:ajouter' item.produit.id %}?quantite=1">+</a>
+                        <a href="{% url 'panier:enlever' item.produit.id %}">-</a>
+                    </td>
+                    <td>{{ item.sous_total }} €</td>
+                    <td>
+                        <a href="{% url 'panier:supprimer' item.produit.id %}">Supprimer</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr>
+                    <th colspan="3">Total :</th>
+                    <th>{{ total }} €</th>
+                    <th></th>
+                </tr>
+            </tfoot>
+        </table>
+
+        <p>
+            <a href="{% url 'commandes:creer' %}">
+                <button>Passer la commande</button>
+            </a>
+        </p>
+        <p><a href="{% url 'produits:liste' %}">Continuer mes achats</a></p>
+
+    {% else %}
+        <p>Votre panier est vide.</p>
+        <p><a href="{% url 'produits:liste' %}">Voir les produits</a></p>
+    {% endif %}
+{% endblock %}

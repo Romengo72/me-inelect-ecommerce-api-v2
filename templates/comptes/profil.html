@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+
+{% block title %}Nos produits{% endblock %}
+
+{% block content %}
+    <h1>Bienvenue, {{ user.first_name }} {{ user.last_name }} !</h1>
+
+    {% if messages %}
+        {% for message in messages %}
+            <p style="color: green;">{{ message }}</p>
+        {% endfor %}
+    {% endif %}
+
+    <h2>Mes informations</h2>
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">Mettre à jour</button>
+    </form>
+
+    <h2>Mes commandes</h2>
+    {% if commandes %}
+        <table border="1" cellpadding="8">
+            <thead>
+                <tr>
+                    <th>N° commande</th>
+                    <th>Date</th>
+                    <th>Total</th>
+                    <th>Statut</th>
+                    <th>Détail</th>
+                </thead>
+            <tbody>
+                {% for commande in commandes %}
+                <tr>
+                    <td>{{ commande.id }}</td>
+                    <td>{{ commande.date_commande|date:"d/m/Y H:i" }}</td>
+                    <td>{{ commande.total }} €</td>
+                    <td>{% if commande.payee %}Payée{% else %}En attente{% endif %}</td>
+                    <td><a href="{% url 'commandes:confirmation' commande.id %}">Voir</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% else %}
+        <p>Vous n'avez pas encore passé de commande.</p>
+    {% endif %}
+
+    <p><a href="{% url 'produits:liste' %}">Continuer mes achats</a> | 
+       <a href="{% url 'comptes:logout' %}">Se déconnecter</a></p>
+{% endblock %}

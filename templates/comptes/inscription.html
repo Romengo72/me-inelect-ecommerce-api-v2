@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+
+{% block title %}Nos produits{% endblock %}
+
+{% block content %}
+    <h1>Créer un compte</h1>
+
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">S'inscrire</button>
+    </form>
+
+    <p>Déjà un compte ? <a href="{% url 'comptes:login' %}">Connectez-vous</a></p>
+    <p><a href="{% url 'produits:liste' %}">Retour à l'accueil</a></p>
+{% endblock %}

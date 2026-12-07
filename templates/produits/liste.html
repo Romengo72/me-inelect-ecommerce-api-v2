@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+
+{% block title %}Nos produits{% endblock %}
+
+{% block content %}
+    <h1>Nos produits</h1>
+    
+    <form method="get" action="{% url 'produits:liste' %}" style="margin-bottom: 20px;">
+        <input type="text" name="q" placeholder="Recherche un produit..." value="{{ request.GET.q }}">
+        <button type="submit">Recherche</button>
+    </form>
+    
+    {% if produits %}
+        {% for produit in produits %}
+            <div>
+                <h2><a href="{% url 'produits:detail' produit.slug %}">{{ produit.nom }}</a></h2>
+                <p>Prix : {{ produit.prix }} €</p>
+                {% if produit.image %}
+                    <img src="{{ produit.image.url }}" alt="{{ produit.nom }}" width="200">
+                {% endif %}
+            </div>
+        {% endfor %}
+    {% else %}
+        <p>Aucun produit disponible pour le moment.</p>
+    {% endif %}
+{% endblock %}
