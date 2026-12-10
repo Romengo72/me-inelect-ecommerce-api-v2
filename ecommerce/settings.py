@@ -130,13 +130,23 @@ SESSION_SAVE_EVERY_REQUEST = True
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
-    "https://me-inelect-ecommerce-v2.onrender.com", # Votre Frontend Render
+    "https://me-inelect-ecommerce-v2.onrender.com",
+    # ⭐ NOUVEAUX DOMAINES AJOUTÉS :
+    "https://shop.me-inelect-online.cm",
+    "https://www.me-inelect-online.cm",
+    "https://me-inelect-online.cm",
+    "https://api-shop.me-inelect-online.cm",
 ]
 
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
-    "https://me-inelect-ecommerce-v2.onrender.com", # Votre Frontend Render
+    "https://me-inelect-ecommerce-v2.onrender.com",
+    # ⭐ NOUVEAUX DOMAINES AJOUTÉS :
+    "https://shop.me-inelect-online.cm",
+    "https://www.me-inelect-online.cm",
+    "https://me-inelect-online.cm",
+    "https://api-shop.me-inelect-online.cm",
 ]
 
 CORS_ALLOW_CREDENTIALS = True
