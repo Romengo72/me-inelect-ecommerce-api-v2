@@ -18,7 +18,17 @@ SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'django-insecure-yg@6)98h2a+ewtef)c$
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = [
+    "www.me-inelect-online.cm",
+    "me-inelect-online.cm",
+    "shop.me-inelect-online.cm",
+    "api-shop.me-inelect-online.cm",
+    "paris.me-inelect-online.cm",
+    "me-inelect-ecommerce-api-v2.onrender.com",
+    ".onrender.com",
+    "localhost",
+    "127.0.0.1",
+]
 
 # Application definition
 INSTALLED_APPS = [
