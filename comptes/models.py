@@ -10,6 +10,8 @@ class Profile(models.Model):
     ville = models.CharField(max_length=100, blank=True, verbose_name="Ville")
     code_postal = models.CharField(max_length=10, blank=True, verbose_name="Code postal")
     telephone = models.CharField(max_length=15, blank=True, verbose_name="Téléphone")
+    is_genealogy_subscriber = models.BooleanField(default=False)
+    genealogy_payment_date = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = "Profil"

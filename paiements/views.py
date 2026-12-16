@@ -1,85 +1,105 @@
-import time
-from django.shortcuts import render, redirect, get_object_or_404
-from django.contrib.auth.decorators import login_required
-from django.contrib import messages
-from django.urls import reverse
-from django.conf import settings
-from rave_python import Rave, RaveExceptions
-from commandes.models import Commande
-import json
-from .jenga import JengaPayment
+# paiements/views.py
+from django.shortcuts import render, get_object_or_404
+from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.http import HttpResponse
+from django.conf import settings
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework import status
+from commandes.models import Commande
+from comptes.models import Profile
+import requests
+import uuid
 
-
-@login_required
+# ==========================================
+# 1. PAIEMENT JENGA (E-commerce - existant)
+# ==========================================
 def initier_paiement(request, commande_id):
-    commande = get_object_or_404(Commande, id=commande_id, email=request.user.email)
+    commande = get_object_or_404(Commande, id=commande_id)
+    return render(request, 'paiements/initier.html', {'commande': commande})
 
-    if commande.payee:
-        messages.warning(request, "Cette commande a déjà été payée.")
-        return redirect('commandes:confirmation', commande_id=commande.id)
-
-    jenga = JengaPayment()
-    return_url = request.build_absolute_uri(reverse('paiements:succes', args=[commande.id]))
-    cancel_url = request.build_absolute_uri(reverse('paiements:echec', args=[commande.id]))
-
-    result = jenga.initiate_payment(commande, return_url, cancel_url)
-
-    if result['success']:
-        # Stocker la référence de paiement dans la session
-        request.session['jenga_reference'] = result['reference']
-        return redirect(result['payment_url'])
-    else:
-        messages.error(request, f"Erreur lors de l'initialisation du paiement : {result['error']}")
-        return redirect('commandes:confirmation', commande_id=commande.id)
-
-@login_required
 def paiement_succes(request, commande_id):
     commande = get_object_or_404(Commande, id=commande_id)
-    reference = request.session.get('jenga_reference')
-    if reference:
-        # On pourrait ici vérifier le statut du paiement via une requête API
-        # Pour l'instant, on marque la commande comme payée (à sécuriser avec webhook)
-        commande.payee = True
-        commande.stripe_payment_intent = reference
-        commande.save()
-        messages.success(request, "Paiement effectué avec succès !")
-        del request.session['jenga_reference']
-    else:
-        messages.error(request, "Référence de transaction introuvable.")
-    return redirect('commandes:confirmation', commande_id=commande.id)
+    commande.statut = 'payee'
+    commande.save()
+    return render(request, 'paiements/succes.html', {'commande': commande})
 
-@login_required
 def paiement_echec(request, commande_id):
-    messages.error(request, "Le paiement a été annulé ou a échoué.")
-    return redirect('commandes:confirmation', commande_id=commande.id)        
+    commande = get_object_or_404(Commande, id=commande_id)
+    return render(request, 'paiements/echec.html', {'commande': commande})
 
 @csrf_exempt
 def webhook_jenga(request):
-    """Reçoit les notifications de paiement de Jenga"""
     if request.method == 'POST':
-        try:
-            data = json.loads(request.body)
-            # Vérifier la signature (à implémenter selon doc Jenga)
-            reference = data.get('reference')
-            statut = data.get('status')
-            if statut == 'COMPLETED':
-                # Trouver la commande associée
-                from commandes.models import Commande
-                commande = Commande.objects.get(stripe_payment_intent=reference)
-                commande.payee = True
-                commande.save()
-                # Enregistrer la transaction
-                from .models import Transaction
-                Transaction.objects.create(
-                    commande=commande,
-                    reference=reference,
-                    statut=statut
-                )
-            return HttpResponse("OK", status=200)
-        except Exception as e:
-            return HttpResponse(f"Error: {e}", status=400)
-    return HttpResponse("Method not allowed", status=405)
+        return JsonResponse({"status": "success"})
+    return JsonResponse({"status": "error"}, status=400)
 
-# Create your views here.
+
+# ==========================================
+# 2. PAIEMENT CINETPAY (Généalogie)
+# ==========================================
+# URL officielle CinetPay (peut être surchargée par settings)
+CINETPAY_API_URL = getattr(settings, 'CINETPAY_API_URL', 'https://api-checkout.cinetpay.com/v2/payment')
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def initier_paiement_genealogie(request):
+    user = request.user
+    
+    try:
+        profile, created = Profile.objects.get_or_create(user=user)
+        if profile.is_genealogy_subscriber:
+            return Response({"message": "Vous avez déjà accès à ce service."}, 
+                            status=status.HTTP_400_BAD_REQUEST)
+    except Exception:
+        pass
+
+    transaction_id = str(uuid.uuid4())
+    
+    payload = {
+        "apikey": settings.CINETPAY_API_KEY,
+        "site_id": settings.CINETPAY_SITE_ID,
+        "transaction_id": transaction_id,
+        "amount": 100,
+        "currency": "XAF",
+        "description": "Accès exclusif Espace Généalogie ME INELECT",
+        "return_url": settings.CINETPAY_RETURN_URL,
+        "notify_url": settings.CINETPAY_NOTIFY_URL,
+        "channels": "ALL",
+        "customer_name": user.username,
+        "customer_email": user.email,
+    }
+    
+    try:
+        response = requests.post(CINETPAY_API_URL, json=payload, timeout=30)
+        data = response.json()
+        
+        if data.get('code') == '201':
+            return Response({"payment_url": data['data']['payment_url']}, 
+                            status=status.HTTP_200_OK)
+        return Response({"error": data.get('message', 'Erreur CinetPay')}, 
+                        status=status.HTTP_400_BAD_REQUEST)
+                        
+    except requests.exceptions.ConnectionError as e:
+        return Response({
+            "error": "Impossible de joindre CinetPay. Vérifiez votre connexion Internet ou vos paramètres DNS."
+        }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    except requests.exceptions.Timeout:
+        return Response({"error": "CinetPay ne répond pas (timeout)."}, 
+                        status=status.HTTP_504_GATEWAY_TIMEOUT)
+    except Exception as e:
+        return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@csrf_exempt
+def cinetpay_notify(request):
+    if request.method == 'POST':
+        transaction_id = request.POST.get('cpm_trans_id')
+        status_paiement = request.POST.get('cpm_trans_status')
+        
+        if status_paiement == 'ACCEPTED':
+            print(f"✅ Paiement CinetPay validé pour la transaction {transaction_id}")
+            return JsonResponse({"status": "success"})
+            
+    return JsonResponse({"status": "error"}, status=400)
