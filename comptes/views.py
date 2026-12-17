@@ -8,6 +8,8 @@ from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from django.utils import timezone
 from django.db import models
+from django.db.models import Q
+from comptes.models import ContactMessage  # si pas déjà importé
 
 # ⭐ Imports DRF
 from rest_framework.decorators import api_view, permission_classes
@@ -265,3 +267,156 @@ def update_employee_permissions(request):
     perm_obj.save()
 
     return Response({'status': 'ok', 'user': user.username})
+
+
+# ==========================================
+# 8. FORMULAIRE DE CONTACT
+# ==========================================
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def submit_contact_message(request):
+    """Enregistre un message de contact"""
+    data = request.data
+    name = (data.get('name') or '').strip()
+    email = (data.get('email') or '').strip()
+    subject = (data.get('subject') or '').strip()
+    message = (data.get('message') or '').strip()
+    phone = (data.get('phone') or '').strip()
+
+    if not all([name, email, subject, message]):
+        return Response(
+            {'error': 'Tous les champs obligatoires doivent être remplis.'},
+            status=400
+        )
+
+    if len(message) < 10:
+        return Response(
+            {'error': 'Le message doit contenir au moins 10 caractères.'},
+            status=400
+        )
+
+    # Anti-spam basique (IP flood)
+    ip = request.META.get('HTTP_CF_CONNECTING_IP') or request.META.get('REMOTE_ADDR')
+    recent = ContactMessage.objects.filter(
+        ip_address=ip,
+        created_at__gte=timezone.now() - timezone.timedelta(minutes=5)
+    ).count()
+    if recent >= 3:
+        return Response(
+            {'error': 'Trop de messages envoyés. Réessayez dans 5 minutes.'},
+            status=429
+        )
+
+    msg = ContactMessage.objects.create(
+        name=name,
+        email=email,
+        phone=phone,
+        subject=subject,
+        message=message,
+        ip_address=ip,
+    )
+
+    return Response({
+        'status': 'ok',
+        'message': 'Votre message a bien été envoyé. Nous vous répondrons sous 24h.',
+        'id': msg.id,
+    }, status=201)
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_contact_messages(request):
+    """Liste les messages (admin uniquement)"""
+    qs = ContactMessage.objects.all()
+    if request.query_params.get('unread') == '1':
+        qs = qs.filter(is_read=False)
+
+    data = []
+    for m in qs[:100]:
+        data.append({
+            'id': m.id,
+            'name': m.name,
+            'email': m.email,
+            'phone': m.phone,
+            'subject': m.subject,
+            'message': m.message,
+            'is_read': m.is_read,
+            'is_spam': m.is_spam,
+            'created_at': m.created_at,
+        })
+    return Response(data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def mark_message_read(request, message_id):
+    """Marque un message comme lu"""
+    try:
+        msg = ContactMessage.objects.get(id=message_id)
+    except ContactMessage.DoesNotExist:
+        return Response({'error': 'Message introuvable'}, status=404)
+
+    msg.is_read = True
+    msg.read_at = timezone.now()
+    msg.save()
+    return Response({'status': 'ok'})
+
+
+# ==========================================
+# 9. MOTEUR DE RECHERCHE
+# ==========================================
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def search_all(request):
+    """Recherche globale : actualités + produits"""
+    query = (request.query_params.get('q') or '').strip()
+    if len(query) < 2:
+        return Response({'query': query, 'total': 0, 'results': []})
+
+    results = []
+
+    # 1. Recherche dans les actualités des pôles
+    news = PoleNews.objects.filter(is_published=True).filter(
+        Q(title__icontains=query) | Q(content__icontains=query)
+    ).distinct()[:10]
+
+    for n in news:
+        results.append({
+            'type': 'news',
+            'id': n.id,
+            'title': n.title,
+            'excerpt': n.content[:150] + ('...' if len(n.content) > 150 else ''),
+            'url': '/#actualites',
+            'badge': n.get_pole_display(),
+            'color': 'bg-purple-500/20 text-purple-300',
+        })
+
+    # 2. Recherche dans les produits du shop
+    try:
+        from produits.models import Produit
+        produits = Produit.objects.filter(disponible=True).filter(
+            Q(nom__icontains=query) | Q(description__icontains=query)
+        )[:10]
+
+        for p in produits:
+            results.append({
+                'type': 'product',
+                'id': p.id,
+                'title': p.nom,
+                'excerpt': (p.description or '')[:150],
+                'url': 'https://shop.me-inelect-online.cm/',
+                'badge': f'{p.prix} €',
+                'color': 'bg-brand-red/20 text-brand-red',
+                'external': True,
+            })
+    except ImportError:
+        pass
+
+    return Response({
+        'query': query,
+        'total': len(results),
+        'results': results,
+    })
+    

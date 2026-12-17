@@ -3,6 +3,7 @@ from django.contrib import admin
 from .models import (
     Profile, SiteSettings, AdZone, PoleNews, SiteVisit, EmployeePermission
 )
+from .models import ContactMessage
 
 
 @admin.register(SiteSettings)
@@ -29,4 +30,11 @@ class EmployeePermissionAdmin(admin.ModelAdmin):
     list_display = ('user', 'can_access_chat', 'can_manage_news', 'can_manage_ads')
 
 
+@admin.register(ContactMessage)
+class ContactMessageAdmin(admin.ModelAdmin):
+    list_display = ('subject', 'name', 'email', 'is_read', 'created_at')
+    list_filter = ('is_read', 'is_spam', 'created_at')
+    search_fields = ('name', 'email', 'subject', 'message')
+    readonly_fields = ('created_at', 'ip_address')
+    
 # ... enregistrement Profile existant si ce n'est pas fait ...

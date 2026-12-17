@@ -143,3 +143,26 @@ class EmployeePermission(models.Model):
 
     def __str__(self):
         return f"Permissions de {self.user.username}"
+
+# comptes/models.py — Ajout à la fin
+class ContactMessage(models.Model):
+    """Messages du formulaire de contact"""
+    name = models.CharField(max_length=200)
+    email = models.EmailField()
+    phone = models.CharField(max_length=30, blank=True)
+    subject = models.CharField(max_length=200)
+    message = models.TextField()
+    is_read = models.BooleanField(default=False)
+    is_spam = models.BooleanField(default=False)
+    ip_address = models.GenericIPAddressField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Message de contact"
+        verbose_name_plural = "Messages de contact"
+
+    def __str__(self):
+        return f"[{self.subject}] {self.name} <{self.email}>"        
+    
