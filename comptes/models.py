@@ -2,6 +2,7 @@ from django.db import models
 from django.contrib.auth.models import User
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.utils import timezone
 
 class Profile(models.Model):
     """Modèle pour les informations supplémentaires du client"""
@@ -31,3 +32,114 @@ def save_user_profile(sender, instance, **kwargs):
     instance.profile.save()
     
 # Create your models here.
+
+# ==========================================
+# ⭐ NOUVEAUX MODÈLES — Portail ME INELECT
+# ==========================================
+
+class SiteSettings(models.Model):
+    """Configuration globale du site (gérée par l'admin)"""
+    id = models.BigAutoField(primary_key=True)
+    ticker_enabled = models.BooleanField(default=True)
+    ticker_text = models.TextField(
+        default="Bienvenue chez ME INELECT — Votre partenaire, nos solutions !"
+    )
+    ticker_speed = models.IntegerField(default=25, help_text="Durée d'un cycle en secondes")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Paramètres du site"
+        verbose_name_plural = "Paramètres du site"
+
+    def __str__(self):
+        return "Paramètres du site"
+
+
+class AdZone(models.Model):
+    """Zones publicitaires administrables"""
+    POSITIONS = [
+        ('hero', 'Sous le Hero'),
+        ('middle', 'Section centrale'),
+        ('bottom', 'Section basse'),
+    ]
+
+    title = models.CharField(max_length=200)
+    subtitle = models.CharField(max_length=300, blank=True)
+    link_url = models.URLField(blank=True, null=True)
+    image = models.ImageField(upload_to='ads/', blank=True, null=True)
+    background_color = models.CharField(max_length=7, default='#e11d48')
+    text_color = models.CharField(max_length=7, default='#ffffff')
+    position = models.CharField(max_length=20, choices=POSITIONS, default='middle')
+    is_active = models.BooleanField(default=True)
+    order = models.IntegerField(default=0)
+    annonceur_name = models.CharField(max_length=200, blank=True)
+    annonceur_contact = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['order', '-created_at']
+        verbose_name = "Zone publicitaire"
+        verbose_name_plural = "Zones publicitaires"
+
+    def __str__(self):
+        return f"{self.title} ({self.get_position_display()})"
+
+
+class PoleNews(models.Model):
+    """Actualités par pôle d'activité (admin-managed)"""
+    POLES = [
+        ('commerce', 'Commerce Général'),
+        ('informatique', 'Électronique & Informatique'),
+        ('import_export', 'Import & Export'),
+        ('voyage', 'Procédure de Voyage'),
+        ('langues', 'Cours de Langues'),
+        ('restauration', 'Restauration'),
+        ('russie', 'Succursale Russie'),
+    ]
+
+    pole = models.CharField(max_length=50, choices=POLES)
+    title = models.CharField(max_length=200)
+    content = models.TextField()
+    image = models.ImageField(upload_to='news/', blank=True, null=True)
+    is_published = models.BooleanField(default=True)
+    published_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-published_at']
+        verbose_name = "Actualité de pôle"
+        verbose_name_plural = "Actualités des pôles"
+
+    def __str__(self):
+        return f"[{self.get_pole_display()}] {self.title}"
+
+
+class SiteVisit(models.Model):
+    """Enregistrement des visites pour compteur"""
+    ip_address = models.GenericIPAddressField()
+    user_agent = models.TextField(blank=True)
+    path = models.CharField(max_length=500, blank=True)
+    visited_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-visited_at']
+        verbose_name = "Visite"
+        verbose_name_plural = "Visites"
+
+
+class EmployeePermission(models.Model):
+    """Permissions granulaires pour les employés"""
+    user = models.OneToOneField(
+        User, on_delete=models.CASCADE, related_name='employee_permissions'
+    )
+    can_access_chat = models.BooleanField(default=True)
+    can_manage_news = models.BooleanField(default=False)
+    can_manage_ads = models.BooleanField(default=False)
+    can_manage_ticker = models.BooleanField(default=False)
+    can_view_visitors = models.BooleanField(default=True)
+    can_manage_employees = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Permissions de {self.user.username}"

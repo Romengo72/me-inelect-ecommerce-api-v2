@@ -192,16 +192,18 @@ ACCOUNT_LOGIN_ON_SIGNUP = False
 ACCOUNT_LOGIN_ON_EMAIL_CONFIRMATION = False
 ACCOUNT_EMAIL_REQUIRED = True
 ACCOUNT_USERNAME_REQUIRED = True
-ACCOUNT_AUTHENTICATION_METHOD = 'username'
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_SIGNUP_PASSWORD_ENTER_TWICE = True
 ACCOUNT_LOGOUT_ON_GET = True
 ACCOUNT_PREVENT_ENUMERATION = True
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 3
 ACCOUNT_EMAIL_CONFIRMATION_HMAC = True
-ACCOUNT_EMAIL_CONFIRMATION_COOLDOWN = 180
-ACCOUNT_LOGIN_ATTEMPTS_LIMIT = 5
-ACCOUNT_LOGIN_ATTEMPTS_TIMEOUT = 300
+# ✅ APRÈS (syntaxe allauth ≥ 65.5)
+ACCOUNT_LOGIN_METHODS = {'username'}
+ACCOUNT_RATE_LIMITS = {
+    'confirm_email': '1/3m',      # 1 email de confirmation toutes les 3 minutes
+    'login_failed': '5/5m',       # 5 tentatives max en 5 minutes
+}
 
 # ⭐ Adapter personnalisé : redirige les liens de confirmation vers React
 ACCOUNT_ADAPTER = 'comptes.adapters.CustomAccountAdapter'
