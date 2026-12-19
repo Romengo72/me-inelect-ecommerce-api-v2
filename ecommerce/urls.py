@@ -29,6 +29,7 @@ urlpatterns = [
     path('api/payments/', include('paiements.urls')),
     path('api/auth/', include('dj_rest_auth.urls')),
     path('api/auth/registration/', include('dj_rest_auth.registration.urls')),
+    path('api/restaurant/', include('restaurant.urls')),
     
     # ────────────────────────────────────────
     # Routes LEGACY pour le frontend shop (sans /api/ préfixe)
