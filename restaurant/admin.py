@@ -11,9 +11,17 @@ class MenuCategoryAdmin(admin.ModelAdmin):
 
 @admin.register(MenuItem)
 class MenuItemAdmin(admin.ModelAdmin):
-    list_display = ('name', 'category', 'price', 'is_available', 'is_featured', 'order')
+    list_display = (
+        'name', 'category', 'price',
+        'price_premium', 'price_vip', 'price_legendaire',
+        'is_available', 'is_featured', 'order'
+    )
     list_filter = ('category', 'is_available', 'is_featured')
-    list_editable = ('price', 'is_available', 'is_featured', 'order')
+    list_editable = (
+        'price',
+        'price_premium', 'price_vip', 'price_legendaire',
+        'is_available', 'is_featured', 'order'
+    )
     search_fields = ('name', 'description')
 
 

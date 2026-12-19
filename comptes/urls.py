@@ -19,11 +19,16 @@ urlpatterns = [
     path('track-visit/', views.track_visit, name='track_visit'),
     path('update-employee-permissions/', views.update_employee_permissions, name='update_employee_permissions'),
 
-    # ⭐ NOUVEAU — Contact
+    # Contact
     path('contact/', views.submit_contact_message, name='submit_contact'),
     path('contact/messages/', views.list_contact_messages, name='list_contact_messages'),
     path('contact/messages/<int:message_id>/read/', views.mark_message_read, name='mark_message_read'),
 
-    # ⭐ NOUVEAU — Recherche
+    # Recherche
     path('search/', views.search_all, name='search_all'),
+
+    # ⭐ Dashboard financier & gestion catégories (NOUVEAU)
+    path('financial-dashboard/', views.financial_dashboard, name='financial_dashboard'),
+    path('clients/', views.list_clients_by_category, name='list_clients_by_category'),
+    path('clients/update-category/', views.update_client_category, name='update_client_category'),
 ]

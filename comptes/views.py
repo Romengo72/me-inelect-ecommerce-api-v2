@@ -7,13 +7,12 @@ from django.contrib.auth.models import User
 from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from django.utils import timezone
-from django.db import models
-from django.db.models import Q
-from comptes.models import ContactMessage  # si pas déjà importé
+from django.db.models import Q, Sum, Count
+from datetime import timedelta
 
 # ⭐ Imports DRF
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAdminUser, AllowAny  # ⭐ AllowAny ajouté
+from rest_framework.permissions import IsAdminUser, AllowAny
 from rest_framework.response import Response
 
 # ⭐ Imports locaux
@@ -21,16 +20,22 @@ from .forms import InscriptionForm, ProfilForm
 from commandes.models import Commande
 from produits.models import Produit
 from .models import (
-    Profile, SiteSettings, AdZone, PoleNews, SiteVisit, EmployeePermission
+    Profile,
+    SiteSettings,
+    AdZone,
+    PoleNews,
+    SiteVisit,
+    EmployeePermission,
+    ContactMessage,
+    Revenue,           # ⭐ CRUCIAL — c'était le bug
+    SubscriptionPlan,  # ⭐ Ajouté pour cohérence
 )
 
 
 # ==========================================
-# 1. VUES EXISTANTES (HTML)
+# 1. VUES HTML
 # ==========================================
-
 def inscription(request):
-    """Page d'inscription"""
     if request.method == 'POST':
         form = InscriptionForm(request.POST)
         if form.is_valid():
@@ -45,9 +50,7 @@ def inscription(request):
 
 @login_required
 def profil(request):
-    """Page de profil de l'utilisateur connecté"""
     commandes = Commande.objects.filter(email=request.user.email).order_by('-date_commande')
-
     if request.method == 'POST':
         form = ProfilForm(request.POST, instance=request.user.profile)
         if form.is_valid():
@@ -56,22 +59,15 @@ def profil(request):
             return redirect('comptes:profil')
     else:
         form = ProfilForm(instance=request.user.profile)
-
-    context = {
-        'form': form,
-        'commandes': commandes,
-    }
-    return render(request, 'comptes/profil.html', context)
+    return render(request, 'comptes/profil.html', {'form': form, 'commandes': commandes})
 
 
 # ==========================================
-# 2. DASHBOARD ADMIN (API)
+# 2. DASHBOARD CLASSIQUE (ancien)
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
 def dashboard_stats(request):
-    """Statistiques complètes pour le dashboard admin"""
     total_users = User.objects.count()
     total_genealogy = Profile.objects.filter(is_genealogy_subscriber=True).count()
     total_produits = Produit.objects.count()
@@ -82,13 +78,12 @@ def dashboard_stats(request):
         visited_at__date=today
     ).values('ip_address').distinct().count()
 
-    week_ago = timezone.now() - timezone.timedelta(days=7)
+    week_ago = timezone.now() - timedelta(days=7)
     visitors_week = SiteVisit.objects.filter(
         visited_at__gte=week_ago
     ).values('ip_address').distinct().count()
 
     visitors_total = SiteVisit.objects.values('ip_address').distinct().count()
-
     total_employees = User.objects.filter(is_staff=True).count()
     total_subscribers = Profile.objects.filter(is_genealogy_subscriber=True).count()
 
@@ -130,11 +125,7 @@ def dashboard_stats(request):
         'revenus_genealogy': revenus_genealogy,
         'derniers_users': list(derniers_users),
         'abonnes': list(abonnes),
-        'visitors': {
-            'today': visitors_today,
-            'week': visitors_week,
-            'total': visitors_total,
-        },
+        'visitors': {'today': visitors_today, 'week': visitors_week, 'total': visitors_total},
         'total_employees': total_employees,
         'total_subscribers': total_subscribers,
         'employees': employes,
@@ -142,13 +133,11 @@ def dashboard_stats(request):
 
 
 # ==========================================
-# 3. PARAMÈTRES DU SITE (ticker)
+# 3. PARAMÈTRES DU SITE
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_site_settings(request):
-    """Retourne les paramètres du site (ticker, etc.)"""
     settings_obj, _ = SiteSettings.objects.get_or_create(id=1)
     return Response({
         'ticker_enabled': settings_obj.ticker_enabled,
@@ -160,11 +149,9 @@ def get_site_settings(request):
 # ==========================================
 # 4. ZONES PUBLICITAIRES
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_ad_zones(request):
-    """Retourne les zones publicitaires actives"""
     position = request.query_params.get('position')
     qs = AdZone.objects.filter(is_active=True)
     if position:
@@ -189,11 +176,9 @@ def get_ad_zones(request):
 # ==========================================
 # 5. ACTUALITÉS PAR PÔLE
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_pole_news(request):
-    """Retourne les actualités des pôles (admin-managed)"""
     pole = request.query_params.get('pole')
     limit = int(request.query_params.get('limit', 6))
     qs = PoleNews.objects.filter(is_published=True)
@@ -217,10 +202,8 @@ def get_pole_news(request):
 # ==========================================
 # 6. TRACKING VISITEURS
 # ==========================================
-
 @csrf_exempt
 def track_visit(request):
-    """Enregistre une visite (appelé par le frontend)"""
     if request.method == 'POST':
         try:
             import json
@@ -228,7 +211,6 @@ def track_visit(request):
             ip = request.META.get('HTTP_CF_CONNECTING_IP') or request.META.get('REMOTE_ADDR', '')
             user_agent = request.META.get('HTTP_USER_AGENT', '')[:500]
             path = body.get('path', '/')[:500]
-
             SiteVisit.objects.create(
                 ip_address=ip or '0.0.0.0',
                 user_agent=user_agent,
@@ -241,16 +223,13 @@ def track_visit(request):
 
 
 # ==========================================
-# 7. PERMISSIONS DES EMPLOYÉS
+# 7. PERMISSIONS EMPLOYÉS
 # ==========================================
-
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def update_employee_permissions(request):
-    """Met à jour les permissions d'un employé"""
     user_id = request.data.get('user_id')
     perms = request.data.get('permissions', {})
-
     try:
         user = User.objects.get(id=user_id)
     except User.DoesNotExist:
@@ -265,18 +244,15 @@ def update_employee_permissions(request):
         if key in allowed_keys:
             setattr(perm_obj, key, bool(value))
     perm_obj.save()
-
     return Response({'status': 'ok', 'user': user.username})
 
 
 # ==========================================
 # 8. FORMULAIRE DE CONTACT
 # ==========================================
-
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def submit_contact_message(request):
-    """Enregistre un message de contact"""
     data = request.data
     name = (data.get('name') or '').strip()
     email = (data.get('email') or '').strip()
@@ -285,38 +261,22 @@ def submit_contact_message(request):
     phone = (data.get('phone') or '').strip()
 
     if not all([name, email, subject, message]):
-        return Response(
-            {'error': 'Tous les champs obligatoires doivent être remplis.'},
-            status=400
-        )
-
+        return Response({'error': 'Tous les champs obligatoires doivent être remplis.'}, status=400)
     if len(message) < 10:
-        return Response(
-            {'error': 'Le message doit contenir au moins 10 caractères.'},
-            status=400
-        )
+        return Response({'error': 'Le message doit contenir au moins 10 caractères.'}, status=400)
 
-    # Anti-spam basique (IP flood)
     ip = request.META.get('HTTP_CF_CONNECTING_IP') or request.META.get('REMOTE_ADDR')
     recent = ContactMessage.objects.filter(
         ip_address=ip,
-        created_at__gte=timezone.now() - timezone.timedelta(minutes=5)
+        created_at__gte=timezone.now() - timedelta(minutes=5)
     ).count()
     if recent >= 3:
-        return Response(
-            {'error': 'Trop de messages envoyés. Réessayez dans 5 minutes.'},
-            status=429
-        )
+        return Response({'error': 'Trop de messages envoyés. Réessayez dans 5 minutes.'}, status=429)
 
     msg = ContactMessage.objects.create(
-        name=name,
-        email=email,
-        phone=phone,
-        subject=subject,
-        message=message,
-        ip_address=ip,
+        name=name, email=email, phone=phone,
+        subject=subject, message=message, ip_address=ip,
     )
-
     return Response({
         'status': 'ok',
         'message': 'Votre message a bien été envoyé. Nous vous répondrons sous 24h.',
@@ -327,36 +287,24 @@ def submit_contact_message(request):
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
 def list_contact_messages(request):
-    """Liste les messages (admin uniquement)"""
     qs = ContactMessage.objects.all()
     if request.query_params.get('unread') == '1':
         qs = qs.filter(is_read=False)
-
-    data = []
-    for m in qs[:100]:
-        data.append({
-            'id': m.id,
-            'name': m.name,
-            'email': m.email,
-            'phone': m.phone,
-            'subject': m.subject,
-            'message': m.message,
-            'is_read': m.is_read,
-            'is_spam': m.is_spam,
-            'created_at': m.created_at,
-        })
+    data = [{
+        'id': m.id, 'name': m.name, 'email': m.email, 'phone': m.phone,
+        'subject': m.subject, 'message': m.message,
+        'is_read': m.is_read, 'is_spam': m.is_spam, 'created_at': m.created_at,
+    } for m in qs[:100]]
     return Response(data)
 
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def mark_message_read(request, message_id):
-    """Marque un message comme lu"""
     try:
         msg = ContactMessage.objects.get(id=message_id)
     except ContactMessage.DoesNotExist:
         return Response({'error': 'Message introuvable'}, status=404)
-
     msg.is_read = True
     msg.read_at = timezone.now()
     msg.save()
@@ -364,47 +312,34 @@ def mark_message_read(request, message_id):
 
 
 # ==========================================
-# 9. MOTEUR DE RECHERCHE
+# 9. RECHERCHE GLOBALE
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def search_all(request):
-    """Recherche globale : actualités + produits"""
     query = (request.query_params.get('q') or '').strip()
     if len(query) < 2:
         return Response({'query': query, 'total': 0, 'results': []})
 
     results = []
-
-    # 1. Recherche dans les actualités des pôles
     news = PoleNews.objects.filter(is_published=True).filter(
         Q(title__icontains=query) | Q(content__icontains=query)
     ).distinct()[:10]
-
     for n in news:
         results.append({
-            'type': 'news',
-            'id': n.id,
-            'title': n.title,
+            'type': 'news', 'id': n.id, 'title': n.title,
             'excerpt': n.content[:150] + ('...' if len(n.content) > 150 else ''),
-            'url': '/#actualites',
-            'badge': n.get_pole_display(),
+            'url': '/#actualites', 'badge': n.get_pole_display(),
             'color': 'bg-purple-500/20 text-purple-300',
         })
 
-    # 2. Recherche dans les produits du shop
     try:
-        from produits.models import Produit
         produits = Produit.objects.filter(disponible=True).filter(
             Q(nom__icontains=query) | Q(description__icontains=query)
         )[:10]
-
         for p in produits:
             results.append({
-                'type': 'product',
-                'id': p.id,
-                'title': p.nom,
+                'type': 'product', 'id': p.id, 'title': p.nom,
                 'excerpt': (p.description or '')[:150],
                 'url': 'https://shop.me-inelect-online.cm/',
                 'badge': f'{p.prix} €',
@@ -414,9 +349,154 @@ def search_all(request):
     except ImportError:
         pass
 
+    return Response({'query': query, 'total': len(results), 'results': results})
+
+
+# ==========================================
+# 10. DASHBOARD FINANCIER
+# ==========================================
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def financial_dashboard(request):
+    from restaurant.models import RestaurantOrder
+
+    today = timezone.now().date()
+    week_ago = timezone.now() - timedelta(days=7)
+    month_ago = timezone.now() - timedelta(days=30)
+
+    revenue_by_source = list(
+        Revenue.objects.values('source').annotate(
+            total=Sum('amount'), count=Count('id')
+        ).order_by('-total')
+    )
+
+    total_all = Revenue.objects.aggregate(total=Sum('amount'))['total'] or 0
+    total_today = Revenue.objects.filter(created_at__date=today).aggregate(
+        total=Sum('amount'))['total'] or 0
+    total_week = Revenue.objects.filter(created_at__gte=week_ago).aggregate(
+        total=Sum('amount'))['total'] or 0
+    total_month = Revenue.objects.filter(created_at__gte=month_ago).aggregate(
+        total=Sum('amount'))['total'] or 0
+
+    orders_total = RestaurantOrder.objects.count()
+    orders_today = RestaurantOrder.objects.filter(created_at__date=today).count()
+    orders_pending = RestaurantOrder.objects.filter(status='pending').count()
+    orders_delivered = RestaurantOrder.objects.filter(status='delivered').count()
+    orders_cancelled = RestaurantOrder.objects.filter(status='cancelled').count()
+    revenue_restaurant = RestaurantOrder.objects.filter(
+        status='delivered'
+    ).aggregate(total=Sum('total'))['total'] or 0
+
+    category_stats = []
+    for cat_code, cat_label in [('simple', 'Simple'), ('premium', 'Premium'),
+                                 ('vip', 'VIP'), ('legendaire', 'Légendaire')]:
+        count = Profile.objects.filter(category=cat_code).count()
+        category_stats.append({'category': cat_code, 'label': cat_label, 'count': count})
+
+    paid_subscribers = Profile.objects.filter(
+        category__in=['premium', 'vip', 'legendaire']
+    ).count()
+
+    recent_revenues = list(
+        Revenue.objects.order_by('-created_at')[:20].values(
+            'id', 'source', 'amount', 'description', 'reference', 'created_at',
+            'user__username'
+        )
+    )
+    recent_orders = list(
+        RestaurantOrder.objects.order_by('-created_at')[:10].values(
+            'id', 'order_number', 'customer_name', 'total', 'status', 'created_at'
+        )
+    )
+
     return Response({
-        'query': query,
-        'total': len(results),
-        'results': results,
+        'revenues': {
+            'total': str(total_all),
+            'today': str(total_today),
+            'week': str(total_week),
+            'month': str(total_month),
+            'by_source': [
+                {
+                    'source': r['source'],
+                    'label': dict(Revenue.SOURCES).get(r['source'], r['source']),
+                    'total': str(r['total']),
+                    'count': r['count'],
+                } for r in revenue_by_source
+            ],
+        },
+        'orders': {
+            'total': orders_total, 'today': orders_today,
+            'pending': orders_pending, 'delivered': orders_delivered,
+            'cancelled': orders_cancelled, 'revenue': str(revenue_restaurant),
+        },
+        'clients': {
+            'by_category': category_stats,
+            'paid_subscribers': paid_subscribers,
+        },
+        'recent_revenues': recent_revenues,
+        'recent_orders': recent_orders,
     })
-    
+
+
+# ==========================================
+# 11. GESTION CATÉGORIES CLIENTS
+# ==========================================
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_clients_by_category(request):
+    profiles = Profile.objects.select_related('user').all()
+    data = []
+    for p in profiles:
+        data.append({
+            'user_id': p.user.id,
+            'username': p.user.username,
+            'email': p.user.email,
+            'category': p.category,
+            'category_label': p.get_category_display() if hasattr(p, 'get_category_display') else p.category,
+            'can_access_genealogy': p.can_access_genealogy,
+            'can_access_shop_discount': p.can_access_shop_discount,
+            'can_access_legend': p.can_access_legend,
+            'can_access_restaurant_discount': p.can_access_restaurant_discount,
+            'restaurant_discount_percent': p.restaurant_discount_percent,
+            'shop_discount_percent': p.shop_discount_percent,
+            'role': p.role,
+            'is_genealogy_subscriber': p.is_genealogy_subscriber,
+        })
+    return Response(data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def update_client_category(request):
+    user_id = request.data.get('user_id')
+    category = request.data.get('category')
+    try:
+        profile = Profile.objects.get(user_id=user_id)
+    except Profile.DoesNotExist:
+        return Response({'error': 'Profil introuvable'}, status=404)
+
+    if category in ['simple', 'premium', 'vip', 'legendaire']:
+        profile.category = category
+
+    profile.can_access_genealogy = request.data.get(
+        'can_access_genealogy', profile.can_access_genealogy
+    )
+    profile.can_access_shop_discount = request.data.get(
+        'can_access_shop_discount', profile.can_access_shop_discount
+    )
+    profile.can_access_legend = request.data.get(
+        'can_access_legend', profile.can_access_legend
+    )
+    profile.can_access_restaurant_discount = request.data.get(
+        'can_access_restaurant_discount', profile.can_access_restaurant_discount
+    )
+    profile.restaurant_discount_percent = int(
+        request.data.get('restaurant_discount_percent', profile.restaurant_discount_percent)
+    )
+    profile.shop_discount_percent = int(
+        request.data.get('shop_discount_percent', profile.shop_discount_percent)
+    )
+    profile.role = request.data.get('role', profile.role)
+    profile.save()
+
+    return Response({'status': 'ok', 'category': profile.category})

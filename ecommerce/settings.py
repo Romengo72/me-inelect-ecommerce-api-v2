@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     'commandes',
     'comptes',
     'paiements',
+    'restaurant',   # ⭐ DOIT ÊTRE PRÉSENT
     # Packages tiers
     'rest_framework',
     'rest_framework.authtoken',
@@ -68,7 +69,6 @@ INSTALLED_APPS = [
     'allauth.account',
     'allauth.socialaccount',
     'corsheaders',
-    'restaurant',
 ]
 
 SITE_ID = 1
@@ -399,3 +399,5 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+
+SILENCED_SYSTEM_CHECKS = ['urls.W005']

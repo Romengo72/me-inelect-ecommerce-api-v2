@@ -18,6 +18,39 @@ class Profile(models.Model):
         verbose_name = "Profil"
         verbose_name_plural = "Profils"
 
+    # ⭐ HIÉRARCHIE CLIENTS (nouvelle architecture)
+    CATEGORY_CHOICES = [
+        ('simple', 'Simple'),
+        ('premium', 'Premium'),
+        ('vip', 'VIP'),
+        ('legendaire', 'Légendaire'),
+    ]
+    category = models.CharField(
+        max_length=20, choices=CATEGORY_CHOICES, default='simple'
+    )
+
+    # ⭐ DROITS ACCORDÉS PAR L'ADMIN selon la catégorie
+    can_access_genealogy = models.BooleanField(default=False)
+    can_access_shop_discount = models.BooleanField(default=False)
+    can_access_legend = models.BooleanField(default=False)
+    can_access_restaurant_discount = models.BooleanField(default=False)
+
+    # ⭐ REMISES PERSONNALISÉES (%)
+    restaurant_discount_percent = models.IntegerField(
+        default=0, help_text="Remise restaurant en %"
+    )
+    shop_discount_percent = models.IntegerField(
+        default=0, help_text="Remise Me_Shop en %"
+    )
+
+    # ⭐ RÔLE MÉTIER (distinct du is_staff Django)
+    ROLE_CHOICES = [
+        ('client', 'Client'),
+        ('gestionnaire', 'Gestionnaire'),
+        ('admin', 'Administrateur'),
+    ]
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='client')        
+
     def __str__(self):
         return f"Profil de {self.user.username}"
 
@@ -165,4 +198,65 @@ class ContactMessage(models.Model):
 
     def __str__(self):
         return f"[{self.subject}] {self.name} <{self.email}>"        
-    
+
+
+# ==========================================
+# ⭐ NOUVEAUX MODÈLES — Hiérarchie & Finances
+# ==========================================
+
+class SubscriptionPlan(models.Model):
+    """Offres d'abonnement par catégorie (admin-managed)"""
+    CATEGORY_CHOICES = [
+        ('simple', 'Simple (Gratuit)'),
+        ('premium', 'Premium'),
+        ('vip', 'VIP'),
+        ('legendaire', 'Légendaire'),
+    ]
+
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, unique=True)
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True)
+    price_monthly = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    price_yearly = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    features = models.TextField(blank=True, help_text="Une ligne = un avantage")
+    is_active = models.BooleanField(default=True)
+    order = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ['order']
+        verbose_name = "Plan d'abonnement"
+        verbose_name_plural = "Plans d'abonnement"
+
+    def __str__(self):
+        return self.name
+
+
+class Revenue(models.Model):
+    """Journal des revenus pour le tableau de bord financier"""
+    SOURCES = [
+        ('genealogy', 'Généalogie'),
+        ('shop', 'Me_Shop'),
+        ('legend', 'Me2/3Legend'),
+        ('restaurant', 'Me_Restaurant'),
+        ('ads', 'Me_Ads / Publicités'),
+        ('subscription', 'Abonnements'),
+        ('other', 'Autre'),
+    ]
+    source = models.CharField(max_length=20, choices=SOURCES)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    description = models.CharField(max_length=300)
+    reference = models.CharField(max_length=100, blank=True)
+    user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='revenues'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Revenu"
+        verbose_name_plural = "Revenus"
+
+    def __str__(self):
+        return f"[{self.get_source_display()}] {self.amount} XAF — {self.description[:50]}"
+        

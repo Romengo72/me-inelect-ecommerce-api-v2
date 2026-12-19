@@ -1,7 +1,7 @@
 # comptes/admin.py
 from django.contrib import admin
 from .models import (
-    Profile, SiteSettings, AdZone, PoleNews, SiteVisit, EmployeePermission
+    Profile, SiteSettings, AdZone, PoleNews, SiteVisit, EmployeePermission, SubscriptionPlan, Revenue
 )
 from .models import ContactMessage
 
@@ -36,5 +36,21 @@ class ContactMessageAdmin(admin.ModelAdmin):
     list_filter = ('is_read', 'is_spam', 'created_at')
     search_fields = ('name', 'email', 'subject', 'message')
     readonly_fields = ('created_at', 'ip_address')
-    
+
+
+# ⭐ NOUVEAUX MODÈLES — Hiérarchie & Finances
+@admin.register(SubscriptionPlan)
+class SubscriptionPlanAdmin(admin.ModelAdmin):
+    list_display = ('name', 'category', 'price_monthly', 'price_yearly', 'is_active')
+    list_editable = ('price_monthly', 'price_yearly', 'is_active')
+    search_fields = ('name', 'description')
+
+
+@admin.register(Revenue)
+class RevenueAdmin(admin.ModelAdmin):
+    list_display = ('source', 'amount', 'description', 'user', 'created_at')
+    list_filter = ('source', 'created_at')
+    search_fields = ('description', 'reference')
+    readonly_fields = ('created_at',)    
+
 # ... enregistrement Profile existant si ce n'est pas fait ...
