@@ -1,13 +1,13 @@
 # restaurant/views.py
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAdminUser
+from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Sum
 from .models import MenuCategory, MenuItem, RestaurantOrder, RestaurantOrderItem
-from comptes.models import Profile, Revenue  # ⭐ Revenue importé
+from comptes.models import Profile, Revenue
 import random
 import string
 
@@ -38,7 +38,7 @@ def generate_order_number():
 
 
 # ==========================================
-# 1. MENU (public — prix selon catégorie)
+# 1. MENU (public)
 # ==========================================
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -74,19 +74,26 @@ def get_menu(request):
 
 
 # ==========================================
-# 2. CRÉER UNE COMMANDE
+# 2. CRÉER UNE COMMANDE (⭐ AUTHENTIFICATION REQUISE)
 # ==========================================
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])  # ⭐ Changement clé : AllowAny → IsAuthenticated
 def create_order(request):
+    """
+    Crée une commande. EXIGE une authentification (utilisateur connecté).
+    Le nom/email du client sont pré-remplis depuis le compte connecté.
+    """
     data = request.data
     items = data.get('items', [])
 
     if not items:
         return Response({'error': 'Panier vide'}, status=status.HTTP_400_BAD_REQUEST)
 
-    name = (data.get('customer_name') or '').strip()
+    # ⭐ Utilise les infos du compte par défaut, mais accepte les overrides
+    name = (data.get('customer_name') or request.user.get_full_name() or request.user.username).strip()
     phone = (data.get('customer_phone') or '').strip()
+    email = (data.get('customer_email') or request.user.email or '').strip()
+
     if not name or not phone:
         return Response(
             {'error': 'Nom et téléphone obligatoires'},
@@ -100,10 +107,10 @@ def create_order(request):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    # ⭐ Catégorie & remise du client
+    # ⭐ Catégorie & remise du client connecté
     client_category, discount_percent = get_client_category_and_discount(request)
 
-    # ⭐ Calcul des totaux avec prix par catégorie
+    # ⭐ Calcul des totaux
     subtotal = 0
     order_items_data = []
     for item_data in items:
@@ -125,20 +132,19 @@ def create_order(request):
             'subtotal': item_subtotal,
         })
 
-    # ⭐ Application de la remise personnalisée
     if discount_percent > 0:
         subtotal = subtotal * (100 - discount_percent) / 100
 
     delivery_fee = 1000 if delivery_type == 'delivery' else 0
     total = subtotal + delivery_fee
 
-    # ⭐ Créer la commande
+    # ⭐ Créer la commande liée au user
     order_number = generate_order_number()
     order = RestaurantOrder.objects.create(
         order_number=order_number,
         customer_name=name,
         customer_phone=phone,
-        customer_email=data.get('customer_email', ''),
+        customer_email=email,
         delivery_type=delivery_type,
         address=data.get('address', ''),
         table_number=data.get('table_number', ''),
@@ -152,13 +158,13 @@ def create_order(request):
     for item_data in order_items_data:
         RestaurantOrderItem.objects.create(order=order, **item_data)
 
-    # ⭐ Enregistrement automatique dans le journal des revenus
+    # ⭐ Journal des revenus
     Revenue.objects.create(
         source='restaurant',
         amount=total,
         description=f'Commande restaurant #{order_number} ({client_category})',
         reference=order_number,
-        user=request.user if request.user.is_authenticated else None,
+        user=request.user,
     )
 
     return Response({
@@ -173,7 +179,7 @@ def create_order(request):
 
 
 # ==========================================
-# 3. SUIVI DE COMMANDE (public)
+# 3. SUIVI DE COMMANDE (public — lookup par n°)
 # ==========================================
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -199,11 +205,9 @@ def get_order_status(request, order_number):
 @permission_classes([IsAdminUser])
 def list_orders(request):
     qs = RestaurantOrder.objects.all().prefetch_related('items__menu_item')
-
     status_filter = request.query_params.get('status')
     if status_filter:
         qs = qs.filter(status=status_filter)
-
     limit = int(request.query_params.get('limit', 100))
     qs = qs[:limit]
 
