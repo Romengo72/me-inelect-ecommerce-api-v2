@@ -221,31 +221,6 @@ def track_visit(request):
 
 
 # ==========================================
-# 7. PERMISSIONS EMPLOYÉS
-# ==========================================
-@api_view(['POST'])
-@permission_classes([IsAdminUser])
-def update_employee_permissions(request):
-    user_id = request.data.get('user_id')
-    perms = request.data.get('permissions', {})
-    try:
-        user = User.objects.get(id=user_id)
-    except User.DoesNotExist:
-        return Response({'error': 'Utilisateur introuvable'}, status=404)
-
-    perm_obj, _ = EmployeePermission.objects.get_or_create(user=user)
-    allowed_keys = [
-        'can_access_chat', 'can_manage_news', 'can_manage_ads',
-        'can_manage_ticker', 'can_view_visitors', 'can_manage_employees',
-    ]
-    for key, value in perms.items():
-        if key in allowed_keys:
-            setattr(perm_obj, key, bool(value))
-    perm_obj.save()
-    return Response({'status': 'ok', 'user': user.username})
-
-
-# ==========================================
 # 8. FORMULAIRE DE CONTACT
 # ==========================================
 @api_view(['POST'])
@@ -539,3 +514,152 @@ def update_client_category(request):
         'role': 'admin' if profile.user.is_superuser else profile.role,
         'is_staff': profile.user.is_staff,
     })
+
+# ==========================================
+# 12. GESTION DES PERMISSIONS GESTIONNAIRE
+# ==========================================
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_employees_permissions(request):
+    """Liste tous les gestionnaires/employés avec leurs permissions"""
+    users = User.objects.filter(is_staff=True, is_superuser=False)
+    data = []
+    for u in users:
+        try:
+            p = u.employee_permissions
+            perms = {
+                'can_view_finances': p.can_view_finances,
+                'can_manage_orders': p.can_manage_orders,
+                'can_manage_clients': p.can_manage_clients,
+                'can_manage_messages': p.can_manage_messages,
+                'can_manage_news': p.can_manage_news,
+                'can_manage_ads': p.can_manage_ads,
+                'can_manage_ticker': p.can_manage_ticker,
+                'can_manage_employees': p.can_manage_employees,
+                'can_access_chat': p.can_access_chat,
+                'can_view_visitors': p.can_view_visitors,
+            }
+        except EmployeePermission.DoesNotExist:
+            perms = None
+        data.append({
+            'id': u.id,
+            'username': u.username,
+            'email': u.email,
+            'is_staff': u.is_staff,
+            'permissions': perms,
+        })
+    return Response(data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def update_employee_permissions(request):
+    """Met à jour les permissions granulaires d'un employé/gestionnaire"""
+    user_id = request.data.get('user_id')
+    perms = request.data.get('permissions', {})
+
+    try:
+        user = User.objects.get(id=user_id)
+    except User.DoesNotExist:
+        return Response({'error': 'Utilisateur introuvable'}, status=404)
+
+    if user.is_superuser:
+        return Response(
+            {'error': 'Impossible de modifier les permissions d\'un superuser'},
+            status=400
+        )
+
+    perm_obj, _ = EmployeePermission.objects.get_or_create(user=user)
+    allowed_keys = [
+        'can_view_finances', 'can_manage_orders', 'can_manage_clients',
+        'can_manage_messages', 'can_manage_news', 'can_manage_ads',
+        'can_manage_ticker', 'can_manage_employees', 'can_access_chat',
+        'can_view_visitors',
+    ]
+    for key, value in perms.items():
+        if key in allowed_keys:
+            setattr(perm_obj, key, bool(value))
+    perm_obj.save()
+
+    return Response({
+        'status': 'ok',
+        'user': user.username,
+        'permissions': {
+            'can_view_finances': perm_obj.can_view_finances,
+            'can_manage_orders': perm_obj.can_manage_orders,
+            'can_manage_clients': perm_obj.can_manage_clients,
+            'can_manage_messages': perm_obj.can_manage_messages,
+            'can_manage_news': perm_obj.can_manage_news,
+            'can_manage_ads': perm_obj.can_manage_ads,
+            'can_manage_ticker': perm_obj.can_manage_ticker,
+            'can_manage_employees': perm_obj.can_manage_employees,
+            'can_access_chat': perm_obj.can_access_chat,
+            'can_view_visitors': perm_obj.can_view_visitors,
+        },
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def get_my_permissions(request):
+    """Retourne les permissions de l'utilisateur connecté (pour le frontend)"""
+    user = request.user
+
+    # Superuser → tout autorisé
+    if user.is_superuser:
+        return Response({
+            'is_superuser': True,
+            'is_gestionnaire': False,
+            'permissions': {
+                'can_view_finances': True,
+                'can_manage_orders': True,
+                'can_manage_clients': True,
+                'can_manage_messages': True,
+                'can_manage_news': True,
+                'can_manage_ads': True,
+                'can_manage_ticker': True,
+                'can_manage_employees': True,
+                'can_access_chat': True,
+                'can_view_visitors': True,
+            }
+        })
+
+    # Gestionnaire → ses permissions
+    try:
+        p = user.employee_permissions
+        return Response({
+            'is_superuser': False,
+            'is_gestionnaire': True,
+            'permissions': {
+                'can_view_finances': p.can_view_finances,
+                'can_manage_orders': p.can_manage_orders,
+                'can_manage_clients': p.can_manage_clients,
+                'can_manage_messages': p.can_manage_messages,
+                'can_manage_news': p.can_manage_news,
+                'can_manage_ads': p.can_manage_ads,
+                'can_manage_ticker': p.can_manage_ticker,
+                'can_manage_employees': p.can_manage_employees,
+                'can_access_chat': p.can_access_chat,
+                'can_view_visitors': p.can_view_visitors,
+            }
+        })
+    except EmployeePermission.DoesNotExist:
+        # Créer avec permissions par défaut
+        p, _ = EmployeePermission.objects.get_or_create(user=user)
+        return Response({
+            'is_superuser': False,
+            'is_gestionnaire': True,
+            'permissions': {
+                'can_view_finances': p.can_view_finances,
+                'can_manage_orders': p.can_manage_orders,
+                'can_manage_clients': p.can_manage_clients,
+                'can_manage_messages': p.can_manage_messages,
+                'can_manage_news': p.can_manage_news,
+                'can_manage_ads': p.can_manage_ads,
+                'can_manage_ticker': p.can_manage_ticker,
+                'can_manage_employees': p.can_manage_employees,
+                'can_access_chat': p.can_access_chat,
+                'can_view_visitors': p.can_view_visitors,
+            }
+        })    

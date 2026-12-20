@@ -161,43 +161,32 @@ class SiteVisit(models.Model):
 
 
 class EmployeePermission(models.Model):
-    """Permissions granulaires pour les employés"""
+    """Permissions granulaires pour les gestionnaires et employés"""
     user = models.OneToOneField(
         User, on_delete=models.CASCADE, related_name='employee_permissions'
     )
-    can_access_chat = models.BooleanField(default=True)
+
+    # ⭐ Gestion commerciale et financière
+    can_view_finances = models.BooleanField(default=True)
+    can_manage_orders = models.BooleanField(default=True)
+    can_manage_clients = models.BooleanField(default=True)
+    can_manage_messages = models.BooleanField(default=True)
+
+    # ⭐ Gestion contenu
     can_manage_news = models.BooleanField(default=False)
     can_manage_ads = models.BooleanField(default=False)
     can_manage_ticker = models.BooleanField(default=False)
-    can_view_visitors = models.BooleanField(default=True)
+
+    # ⭐ Gestion équipe
     can_manage_employees = models.BooleanField(default=False)
+    can_access_chat = models.BooleanField(default=True)
+    can_view_visitors = models.BooleanField(default=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return f"Permissions de {self.user.username}"
-
-# comptes/models.py — Ajout à la fin
-class ContactMessage(models.Model):
-    """Messages du formulaire de contact"""
-    name = models.CharField(max_length=200)
-    email = models.EmailField()
-    phone = models.CharField(max_length=30, blank=True)
-    subject = models.CharField(max_length=200)
-    message = models.TextField()
-    is_read = models.BooleanField(default=False)
-    is_spam = models.BooleanField(default=False)
-    ip_address = models.GenericIPAddressField(blank=True, null=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    read_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ['-created_at']
-        verbose_name = "Message de contact"
-        verbose_name_plural = "Messages de contact"
-
-    def __str__(self):
-        return f"[{self.subject}] {self.name} <{self.email}>"        
+        return f"Permissions de {self.user.username}"        
 
 
 # ==========================================
@@ -259,4 +248,24 @@ class Revenue(models.Model):
 
     def __str__(self):
         return f"[{self.get_source_display()}] {self.amount} XAF — {self.description[:50]}"
-        
+
+class ContactMessage(models.Model):
+    """Messages du formulaire de contact"""
+    name = models.CharField(max_length=200)
+    email = models.EmailField()
+    phone = models.CharField(max_length=30, blank=True)
+    subject = models.CharField(max_length=200)
+    message = models.TextField()
+    is_read = models.BooleanField(default=False)
+    is_spam = models.BooleanField(default=False)
+    ip_address = models.GenericIPAddressField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Message de contact"
+        verbose_name_plural = "Messages de contact"
+
+    def __str__(self):
+        return f"[{self.subject}] {self.name} <{self.email}>"        

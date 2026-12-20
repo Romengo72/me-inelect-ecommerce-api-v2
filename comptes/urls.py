@@ -19,6 +19,10 @@ urlpatterns = [
     path('track-visit/', views.track_visit, name='track_visit'),
     path('update-employee-permissions/', views.update_employee_permissions, name='update_employee_permissions'),
 
+    # ⭐ Gestion permissions gestionnaires
+    path('employees-permissions/', views.list_employees_permissions, name='list_employees_permissions'),
+    path('my-permissions/', views.get_my_permissions, name='get_my_permissions'),
+
     # Contact
     path('contact/', views.submit_contact_message, name='submit_contact'),
     path('contact/messages/', views.list_contact_messages, name='list_contact_messages'),
