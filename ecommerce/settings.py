@@ -191,21 +191,21 @@ LOGOUT_REDIRECT_URL = 'produits:liste'
 ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
 ACCOUNT_LOGIN_ON_SIGNUP = False
 ACCOUNT_LOGIN_ON_EMAIL_CONFIRMATION = False
-# ✅ APRÈS (syntaxe allauth ≥ 65.5)
-ACCOUNT_SIGNUP_FIELDS = ['email*', 'username*', 'password1*', 'password2*']
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_LOGOUT_ON_GET = True
 ACCOUNT_PREVENT_ENUMERATION = True
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 3
 ACCOUNT_EMAIL_CONFIRMATION_HMAC = True
-# ✅ APRÈS (syntaxe allauth ≥ 65.5)
+
+# ⭐ Syntaxe allauth ≥ 65.5
 ACCOUNT_LOGIN_METHODS = {'username'}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'username*', 'password1*', 'password2*']
 ACCOUNT_RATE_LIMITS = {
-    'confirm_email': '1/3m',      # 1 email de confirmation toutes les 3 minutes
-    'login_failed': '5/5m',       # 5 tentatives max en 5 minutes
+    'confirm_email': '1/3m',
+    'login_failed': '5/5m',
 }
 
-# ⭐ Adapter personnalisé : redirige les liens de confirmation vers React
+# ⭐ Adapter personnalisé
 ACCOUNT_ADAPTER = 'comptes.adapters.CustomAccountAdapter'
 
 # ==========================================

@@ -1,300 +1,541 @@
-# restaurant/views.py
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
-from rest_framework.response import Response
-from rest_framework import status
-from django.shortcuts import get_object_or_404
+# comptes/views.py
+from django.shortcuts import render, redirect
+from django.contrib.auth import login, authenticate
+from django.contrib.auth.decorators import login_required
+from django.contrib import messages
+from django.contrib.auth.models import User
+from django.views.decorators.csrf import csrf_exempt
+from django.http import JsonResponse
 from django.utils import timezone
-from django.db.models import Sum
-from .models import MenuCategory, MenuItem, RestaurantOrder, RestaurantOrderItem
-from comptes.models import Profile, Revenue
-import random
-import string
+from django.db.models import Q, Sum, Count
+from datetime import timedelta
+
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAdminUser, AllowAny
+from rest_framework.response import Response
+
+from .forms import InscriptionForm, ProfilForm
+from commandes.models import Commande
+from produits.models import Produit
+from .models import (
+    Profile,
+    SiteSettings,
+    AdZone,
+    PoleNews,
+    SiteVisit,
+    EmployeePermission,
+    ContactMessage,
+    Revenue,
+    SubscriptionPlan,
+)
 
 
 # ==========================================
-# HELPERS
+# 1. VUES HTML
 # ==========================================
-def get_client_category_and_discount(request):
-    """Retourne (catégorie, remise_restaurant_%) de l'utilisateur connecté."""
-    category = 'simple'
-    discount = 0
-    if request.user.is_authenticated:
-        try:
-            profile = request.user.profile
-            category = profile.category or 'simple'
-            discount = int(profile.restaurant_discount_percent or 0)
-        except Exception:
-            pass
-    return category, discount
+def inscription(request):
+    if request.method == 'POST':
+        form = InscriptionForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            login(request, user)
+            messages.success(request, f"Bienvenue {user.first_name} !")
+            return redirect('comptes:profil')
+    else:
+        form = InscriptionForm()
+    return render(request, 'comptes/inscription.html', {'form': form})
 
 
-def generate_order_number():
-    """Génère un numéro de commande unique de type R123456"""
-    while True:
-        number = 'R' + ''.join(random.choices(string.digits, k=6))
-        if not RestaurantOrder.objects.filter(order_number=number).exists():
-            return number
-
-
-# ==========================================
-# 1. MENU (public — prix selon catégorie)
-# ==========================================
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def get_menu(request):
-    client_category, discount_percent = get_client_category_and_discount(request)
-
-    categories = MenuCategory.objects.filter(is_active=True).prefetch_related('items')
-    data = []
-    for cat in categories:
-        items = cat.items.filter(is_available=True)
-        data.append({
-            'id': cat.id,
-            'name': cat.name,
-            'description': cat.description,
-            'icon': cat.icon,
-            'items': [{
-                'id': item.id,
-                'name': item.name,
-                'description': item.description,
-                'price': str(item.get_price_for_category(client_category)),
-                'base_price': str(item.price),
-                'image': request.build_absolute_uri(item.image.url) if item.image else None,
-                'is_featured': item.is_featured,
-                'preparation_time': item.preparation_time,
-            } for item in items]
-        })
-
-    return Response({
-        'client_category': client_category,
-        'restaurant_discount_percent': discount_percent,
-        'categories': data,
-    })
+@login_required
+def profil(request):
+    commandes = Commande.objects.filter(email=request.user.email).order_by('-date_commande')
+    if request.method == 'POST':
+        form = ProfilForm(request.POST, instance=request.user.profile)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Votre profil a été mis à jour.")
+            return redirect('comptes:profil')
+    else:
+        form = ProfilForm(instance=request.user.profile)
+    return render(request, 'comptes/profil.html', {'form': form, 'commandes': commandes})
 
 
 # ==========================================
-# 2. CRÉER UNE COMMANDE (auth requise)
-# ==========================================
-@api_view(['POST'])
-@permission_classes([IsAuthenticated])
-def create_order(request):
-    """Crée une commande — EXIGE un utilisateur authentifié."""
-    data = request.data
-    items = data.get('items', [])
-
-    if not items:
-        return Response({'error': 'Panier vide'}, status=status.HTTP_400_BAD_REQUEST)
-
-    name = (data.get('customer_name') or request.user.get_full_name() or request.user.username).strip()
-    phone = (data.get('customer_phone') or '').strip()
-    email = (data.get('customer_email') or request.user.email or '').strip()
-
-    if not name or not phone:
-        return Response(
-            {'error': 'Nom et téléphone obligatoires'},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    delivery_type = data.get('delivery_type', 'delivery')
-    if delivery_type == 'delivery' and not (data.get('address') or '').strip():
-        return Response(
-            {'error': 'Adresse obligatoire pour la livraison'},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    client_category, discount_percent = get_client_category_and_discount(request)
-
-    subtotal = 0
-    order_items_data = []
-    for item_data in items:
-        try:
-            menu_item = MenuItem.objects.get(id=item_data['menu_item_id'], is_available=True)
-        except MenuItem.DoesNotExist:
-            return Response(
-                {'error': f'Plat introuvable: {item_data["menu_item_id"]}'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        qty = max(1, int(item_data.get('quantity', 1)))
-        unit_price = menu_item.get_price_for_category(client_category)
-        item_subtotal = unit_price * qty
-        subtotal += item_subtotal
-        order_items_data.append({
-            'menu_item': menu_item,
-            'quantity': qty,
-            'unit_price': unit_price,
-            'subtotal': item_subtotal,
-        })
-
-    if discount_percent > 0:
-        subtotal = subtotal * (100 - discount_percent) / 100
-
-    delivery_fee = 1000 if delivery_type == 'delivery' else 0
-    total = subtotal + delivery_fee
-
-    order_number = generate_order_number()
-    order = RestaurantOrder.objects.create(
-        order_number=order_number,
-        customer_name=name,
-        customer_phone=phone,
-        customer_email=email,
-        delivery_type=delivery_type,
-        address=data.get('address', ''),
-        table_number=data.get('table_number', ''),
-        payment_method=data.get('payment_method', 'cash'),
-        subtotal=subtotal,
-        delivery_fee=delivery_fee,
-        total=total,
-        notes=data.get('notes', ''),
-    )
-
-    for item_data in order_items_data:
-        RestaurantOrderItem.objects.create(order=order, **item_data)
-
-    Revenue.objects.create(
-        source='restaurant',
-        amount=total,
-        description=f'Commande restaurant #{order_number} ({client_category})',
-        reference=order_number,
-        user=request.user,
-    )
-
-    return Response({
-        'status': 'ok',
-        'order_number': order.order_number,
-        'order_id': order.id,
-        'total': str(order.total),
-        'client_category': client_category,
-        'discount_applied_percent': discount_percent,
-        'message': f'Commande #{order.order_number} créée avec succès !',
-    }, status=status.HTTP_201_CREATED)
-
-
-# ==========================================
-# 3. SUIVI DE COMMANDE (public)
-# ==========================================
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def get_order_status(request, order_number):
-    order = get_object_or_404(RestaurantOrder, order_number=order_number)
-    return Response({
-        'order_number': order.order_number,
-        'status': order.status,
-        'status_display': order.get_status_display(),
-        'total': str(order.total),
-        'created_at': order.created_at,
-        'updated_at': order.updated_at,
-        'customer_name': order.customer_name,
-        'delivery_type': order.delivery_type,
-        'delivery_type_display': order.get_delivery_type_display(),
-    })
-
-
-# ==========================================
-# 4. LISTE DES COMMANDES (admin)
+# 2. DASHBOARD CLASSIQUE
 # ==========================================
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
-def list_orders(request):
-    qs = RestaurantOrder.objects.all().prefetch_related('items__menu_item')
-    status_filter = request.query_params.get('status')
-    if status_filter:
-        qs = qs.filter(status=status_filter)
-    limit = int(request.query_params.get('limit', 100))
-    qs = qs[:limit]
+def dashboard_stats(request):
+    total_users = User.objects.count()
+    total_genealogy = Profile.objects.filter(is_genealogy_subscriber=True).count()
+    total_produits = Produit.objects.count()
+    revenus_genealogy = total_genealogy * 100
+
+    today = timezone.now().date()
+    visitors_today = SiteVisit.objects.filter(
+        visited_at__date=today
+    ).values('ip_address').distinct().count()
+
+    week_ago = timezone.now() - timedelta(days=7)
+    visitors_week = SiteVisit.objects.filter(
+        visited_at__gte=week_ago
+    ).values('ip_address').distinct().count()
+
+    visitors_total = SiteVisit.objects.values('ip_address').distinct().count()
+    total_employees = User.objects.filter(is_staff=True).count()
+    total_subscribers = Profile.objects.filter(is_genealogy_subscriber=True).count()
+
+    derniers_users = User.objects.order_by('-date_joined')[:5].values(
+        'username', 'email', 'date_joined'
+    )
+    abonnes = Profile.objects.filter(
+        is_genealogy_subscriber=True
+    ).select_related('user').values(
+        'user__username', 'user__email', 'genealogy_payment_date'
+    )
+
+    employes = []
+    for emp in User.objects.filter(is_staff=True):
+        try:
+            perm = EmployeePermission.objects.get(user=emp)
+            perms = {
+                'can_access_chat': perm.can_access_chat,
+                'can_manage_news': perm.can_manage_news,
+                'can_manage_ads': perm.can_manage_ads,
+                'can_manage_ticker': perm.can_manage_ticker,
+                'can_view_visitors': perm.can_view_visitors,
+                'can_manage_employees': perm.can_manage_employees,
+            }
+        except EmployeePermission.DoesNotExist:
+            perms = None
+        employes.append({
+            'id': emp.id,
+            'username': emp.username,
+            'email': emp.email,
+            'is_superuser': emp.is_superuser,
+            'permissions': perms,
+        })
+
+    return Response({
+        'total_users': total_users,
+        'total_genealogy': total_genealogy,
+        'total_produits': total_produits,
+        'revenus_genealogy': revenus_genealogy,
+        'derniers_users': list(derniers_users),
+        'abonnes': list(abonnes),
+        'visitors': {'today': visitors_today, 'week': visitors_week, 'total': visitors_total},
+        'total_employees': total_employees,
+        'total_subscribers': total_subscribers,
+        'employees': employes,
+    })
+
+
+# ==========================================
+# 3. PARAMÈTRES DU SITE
+# ==========================================
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def get_site_settings(request):
+    settings_obj, _ = SiteSettings.objects.get_or_create(id=1)
+    return Response({
+        'ticker_enabled': settings_obj.ticker_enabled,
+        'ticker_text': settings_obj.ticker_text,
+        'ticker_speed': settings_obj.ticker_speed,
+    })
+
+
+# ==========================================
+# 4. ZONES PUBLICITAIRES
+# ==========================================
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def get_ad_zones(request):
+    position = request.query_params.get('position')
+    qs = AdZone.objects.filter(is_active=True)
+    if position:
+        qs = qs.filter(position=position)
 
     data = []
-    for order in qs:
+    for ad in qs:
         data.append({
-            'id': order.id,
-            'order_number': order.order_number,
-            'customer_name': order.customer_name,
-            'customer_phone': order.customer_phone,
-            'customer_email': order.customer_email,
-            'delivery_type': order.delivery_type,
-            'delivery_type_display': order.get_delivery_type_display(),
-            'address': order.address,
-            'table_number': order.table_number,
-            'payment_method': order.payment_method,
-            'payment_status': order.payment_status,
-            'subtotal': str(order.subtotal),
-            'delivery_fee': str(order.delivery_fee),
-            'total': str(order.total),
-            'status': order.status,
-            'status_display': order.get_status_display(),
-            'notes': order.notes,
-            'created_at': order.created_at,
-            'updated_at': order.updated_at,
-            'items': [{
-                'name': item.menu_item.name,
-                'quantity': item.quantity,
-                'unit_price': str(item.unit_price),
-                'subtotal': str(item.subtotal),
-            } for item in order.items.all()],
+            'id': ad.id,
+            'title': ad.title,
+            'subtitle': ad.subtitle,
+            'link_url': ad.link_url,
+            'image': request.build_absolute_uri(ad.image.url) if ad.image else None,
+            'background_color': ad.background_color,
+            'text_color': ad.text_color,
+            'position': ad.position,
+            'annonceur_name': ad.annonceur_name,
         })
     return Response(data)
 
 
 # ==========================================
-# 5. MISE À JOUR STATUT (admin)
+# 5. ACTUALITÉS PAR PÔLE
+# ==========================================
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def get_pole_news(request):
+    pole = request.query_params.get('pole')
+    limit = int(request.query_params.get('limit', 6))
+    qs = PoleNews.objects.filter(is_published=True)
+    if pole:
+        qs = qs.filter(pole=pole)
+
+    data = []
+    for news in qs[:limit]:
+        data.append({
+            'id': news.id,
+            'pole': news.pole,
+            'pole_label': news.get_pole_display(),
+            'title': news.title,
+            'content': news.content,
+            'image': request.build_absolute_uri(news.image.url) if news.image else None,
+            'published_at': news.published_at,
+        })
+    return Response(data)
+
+
+# ==========================================
+# 6. TRACKING VISITEURS
+# ==========================================
+@csrf_exempt
+def track_visit(request):
+    if request.method == 'POST':
+        try:
+            import json
+            body = json.loads(request.body) if request.body else {}
+            ip = request.META.get('HTTP_CF_CONNECTING_IP') or request.META.get('REMOTE_ADDR', '')
+            user_agent = request.META.get('HTTP_USER_AGENT', '')[:500]
+            path = body.get('path', '/')[:500]
+            SiteVisit.objects.create(
+                ip_address=ip or '0.0.0.0',
+                user_agent=user_agent,
+                path=path,
+            )
+            return JsonResponse({'status': 'ok'})
+        except Exception as e:
+            return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
+    return JsonResponse({'status': 'error'}, status=405)
+
+
+# ==========================================
+# 7. PERMISSIONS EMPLOYÉS
 # ==========================================
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
-def update_order_status(request, order_id):
-    order = get_object_or_404(RestaurantOrder, id=order_id)
-    new_status = request.data.get('status')
+def update_employee_permissions(request):
+    user_id = request.data.get('user_id')
+    perms = request.data.get('permissions', {})
+    try:
+        user = User.objects.get(id=user_id)
+    except User.DoesNotExist:
+        return Response({'error': 'Utilisateur introuvable'}, status=404)
 
-    valid_statuses = [s[0] for s in RestaurantOrder.STATUS_CHOICES]
-    if new_status not in valid_statuses:
-        return Response(
-            {'error': f'Statut invalide. Choix possibles : {", ".join(valid_statuses)}'},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+    perm_obj, _ = EmployeePermission.objects.get_or_create(user=user)
+    allowed_keys = [
+        'can_access_chat', 'can_manage_news', 'can_manage_ads',
+        'can_manage_ticker', 'can_view_visitors', 'can_manage_employees',
+    ]
+    for key, value in perms.items():
+        if key in allowed_keys:
+            setattr(perm_obj, key, bool(value))
+    perm_obj.save()
+    return Response({'status': 'ok', 'user': user.username})
 
-    order.status = new_status
-    order.save()
 
+# ==========================================
+# 8. FORMULAIRE DE CONTACT
+# ==========================================
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def submit_contact_message(request):
+    data = request.data
+    name = (data.get('name') or '').strip()
+    email = (data.get('email') or '').strip()
+    subject = (data.get('subject') or '').strip()
+    message = (data.get('message') or '').strip()
+    phone = (data.get('phone') or '').strip()
+
+    if not all([name, email, subject, message]):
+        return Response({'error': 'Tous les champs obligatoires doivent être remplis.'}, status=400)
+    if len(message) < 10:
+        return Response({'error': 'Le message doit contenir au moins 10 caractères.'}, status=400)
+
+    ip = request.META.get('HTTP_CF_CONNECTING_IP') or request.META.get('REMOTE_ADDR')
+    recent = ContactMessage.objects.filter(
+        ip_address=ip,
+        created_at__gte=timezone.now() - timedelta(minutes=5)
+    ).count()
+    if recent >= 3:
+        return Response({'error': 'Trop de messages envoyés. Réessayez dans 5 minutes.'}, status=429)
+
+    msg = ContactMessage.objects.create(
+        name=name, email=email, phone=phone,
+        subject=subject, message=message, ip_address=ip,
+    )
     return Response({
         'status': 'ok',
-        'order_number': order.order_number,
-        'new_status': order.status,
-        'new_status_display': order.get_status_display(),
+        'message': 'Votre message a bien été envoyé. Nous vous répondrons sous 24h.',
+        'id': msg.id,
+    }, status=201)
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_contact_messages(request):
+    qs = ContactMessage.objects.all()
+    if request.query_params.get('unread') == '1':
+        qs = qs.filter(is_read=False)
+    data = [{
+        'id': m.id, 'name': m.name, 'email': m.email, 'phone': m.phone,
+        'subject': m.subject, 'message': m.message,
+        'is_read': m.is_read, 'is_spam': m.is_spam, 'created_at': m.created_at,
+    } for m in qs[:100]]
+    return Response(data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def mark_message_read(request, message_id):
+    try:
+        msg = ContactMessage.objects.get(id=message_id)
+    except ContactMessage.DoesNotExist:
+        return Response({'error': 'Message introuvable'}, status=404)
+    msg.is_read = True
+    msg.read_at = timezone.now()
+    msg.save()
+    return Response({'status': 'ok'})
+
+
+# ==========================================
+# 9. RECHERCHE GLOBALE
+# ==========================================
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def search_all(request):
+    query = (request.query_params.get('q') or '').strip()
+    if len(query) < 2:
+        return Response({'query': query, 'total': 0, 'results': []})
+
+    results = []
+    news = PoleNews.objects.filter(is_published=True).filter(
+        Q(title__icontains=query) | Q(content__icontains=query)
+    ).distinct()[:10]
+    for n in news:
+        results.append({
+            'type': 'news', 'id': n.id, 'title': n.title,
+            'excerpt': n.content[:150] + ('...' if len(n.content) > 150 else ''),
+            'url': '/#actualites', 'badge': n.get_pole_display(),
+            'color': 'bg-purple-500/20 text-purple-300',
+        })
+
+    try:
+        produits = Produit.objects.filter(disponible=True).filter(
+            Q(nom__icontains=query) | Q(description__icontains=query)
+        )[:10]
+        for p in produits:
+            results.append({
+                'type': 'product', 'id': p.id, 'title': p.nom,
+                'excerpt': (p.description or '')[:150],
+                'url': 'https://shop.me-inelect-online.cm/',
+                'badge': f'{p.prix} €',
+                'color': 'bg-brand-red/20 text-brand-red',
+                'external': True,
+            })
+    except ImportError:
+        pass
+
+    return Response({'query': query, 'total': len(results), 'results': results})
+
+
+# ==========================================
+# 10. DASHBOARD FINANCIER
+# ==========================================
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def financial_dashboard(request):
+    from restaurant.models import RestaurantOrder
+
+    today = timezone.now().date()
+    week_ago = timezone.now() - timedelta(days=7)
+    month_ago = timezone.now() - timedelta(days=30)
+
+    revenue_by_source = list(
+        Revenue.objects.values('source').annotate(
+            total=Sum('amount'), count=Count('id')
+        ).order_by('-total')
+    )
+
+    total_all = Revenue.objects.aggregate(total=Sum('amount'))['total'] or 0
+    total_today = Revenue.objects.filter(created_at__date=today).aggregate(
+        total=Sum('amount'))['total'] or 0
+    total_week = Revenue.objects.filter(created_at__gte=week_ago).aggregate(
+        total=Sum('amount'))['total'] or 0
+    total_month = Revenue.objects.filter(created_at__gte=month_ago).aggregate(
+        total=Sum('amount'))['total'] or 0
+
+    orders_total = RestaurantOrder.objects.count()
+    orders_today = RestaurantOrder.objects.filter(created_at__date=today).count()
+    orders_pending = RestaurantOrder.objects.filter(status='pending').count()
+    orders_delivered = RestaurantOrder.objects.filter(status='delivered').count()
+    orders_cancelled = RestaurantOrder.objects.filter(status='cancelled').count()
+    revenue_restaurant = RestaurantOrder.objects.filter(
+        status='delivered'
+    ).aggregate(total=Sum('total'))['total'] or 0
+
+    category_stats = []
+    for cat_code, cat_label in [('simple', 'Simple'), ('premium', 'Premium'),
+                                 ('vip', 'VIP'), ('legendaire', 'Légendaire')]:
+        count = Profile.objects.filter(category=cat_code).count()
+        category_stats.append({'category': cat_code, 'label': cat_label, 'count': count})
+
+    paid_subscribers = Profile.objects.filter(
+        category__in=['premium', 'vip', 'legendaire']
+    ).count()
+
+    recent_revenues = list(
+        Revenue.objects.order_by('-created_at')[:20].values(
+            'id', 'source', 'amount', 'description', 'reference', 'created_at',
+            'user__username'
+        )
+    )
+    recent_orders = list(
+        RestaurantOrder.objects.order_by('-created_at')[:10].values(
+            'id', 'order_number', 'customer_name', 'total', 'status', 'created_at'
+        )
+    )
+
+    return Response({
+        'revenues': {
+            'total': str(total_all),
+            'today': str(total_today),
+            'week': str(total_week),
+            'month': str(total_month),
+            'by_source': [
+                {
+                    'source': r['source'],
+                    'label': dict(Revenue.SOURCES).get(r['source'], r['source']),
+                    'total': str(r['total']),
+                    'count': r['count'],
+                } for r in revenue_by_source
+            ],
+        },
+        'orders': {
+            'total': orders_total, 'today': orders_today,
+            'pending': orders_pending, 'delivered': orders_delivered,
+            'cancelled': orders_cancelled, 'revenue': str(revenue_restaurant),
+        },
+        'clients': {
+            'by_category': category_stats,
+            'paid_subscribers': paid_subscribers,
+        },
+        'recent_revenues': recent_revenues,
+        'recent_orders': recent_orders,
     })
 
 
 # ==========================================
-# 6. STATISTIQUES RAPIDES (admin)
+# 11. GESTION CATÉGORIES & RÔLES
 # ==========================================
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
-def restaurant_stats(request):
-    total_orders = RestaurantOrder.objects.count()
-    pending = RestaurantOrder.objects.filter(status='pending').count()
-    preparing = RestaurantOrder.objects.filter(status='preparing').count()
-    delivering = RestaurantOrder.objects.filter(status='delivering').count()
-    delivered = RestaurantOrder.objects.filter(status='delivered').count()
-    cancelled = RestaurantOrder.objects.filter(status='cancelled').count()
+def list_clients_by_category(request):
+    profiles = Profile.objects.select_related('user').all()
+    data = []
+    for p in profiles:
+        effective_role = 'admin' if p.user.is_superuser else p.role
+        data.append({
+            'user_id': p.user.id,
+            'username': p.user.username,
+            'email': p.user.email,
+            'category': p.category,
+            'category_label': p.get_category_display() if hasattr(p, 'get_category_display') else p.category,
+            'can_access_genealogy': p.can_access_genealogy,
+            'can_access_shop_discount': p.can_access_shop_discount,
+            'can_access_legend': p.can_access_legend,
+            'can_access_restaurant_discount': p.can_access_restaurant_discount,
+            'restaurant_discount_percent': p.restaurant_discount_percent,
+            'shop_discount_percent': p.shop_discount_percent,
+            'role': effective_role,
+            'is_genealogy_subscriber': p.is_genealogy_subscriber,
+            'is_staff': p.user.is_staff,
+            'is_superuser': p.user.is_superuser,
+        })
+    return Response(data)
 
-    revenue_total = RestaurantOrder.objects.exclude(
-        status='cancelled'
-    ).aggregate(total=Sum('total'))['total'] or 0
 
-    today = timezone.now().date()
-    revenue_today = RestaurantOrder.objects.filter(
-        created_at__date=today
-    ).exclude(status='cancelled').aggregate(total=Sum('total'))['total'] or 0
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def update_client_category(request):
+    from django.contrib.auth.models import Group, Permission
+
+    user_id = request.data.get('user_id')
+    category = request.data.get('category')
+    role = request.data.get('role')
+
+    try:
+        profile = Profile.objects.get(user_id=user_id)
+    except Profile.DoesNotExist:
+        return Response({'error': 'Profil introuvable'}, status=404)
+
+    if role in ['client', 'gestionnaire', 'admin']:
+        if role == 'admin' and not request.user.is_superuser:
+            return Response(
+                {'error': "Seul un administrateur peut attribuer le rôle admin."},
+                status=403
+            )
+
+        profile.role = role
+        user = profile.user
+
+        if role == 'admin':
+            user.is_superuser = True
+            user.is_staff = True
+        elif role == 'gestionnaire':
+            user.is_superuser = False
+            user.is_staff = True
+            group, _ = Group.objects.get_or_create(name='Gestionnaires')
+            group.permissions.set(Permission.objects.all())
+            user.groups.add(group)
+        else:
+            user.is_superuser = False
+            user.is_staff = False
+            try:
+                g = Group.objects.get(name='Gestionnaires')
+                user.groups.remove(g)
+            except Group.DoesNotExist:
+                pass
+
+        user.save()
+
+    if category in ['simple', 'premium', 'vip', 'legendaire']:
+        profile.category = category
+
+    profile.can_access_genealogy = request.data.get(
+        'can_access_genealogy', profile.can_access_genealogy
+    )
+    profile.can_access_shop_discount = request.data.get(
+        'can_access_shop_discount', profile.can_access_shop_discount
+    )
+    profile.can_access_legend = request.data.get(
+        'can_access_legend', profile.can_access_legend
+    )
+    profile.can_access_restaurant_discount = request.data.get(
+        'can_access_restaurant_discount', profile.can_access_restaurant_discount
+    )
+    profile.restaurant_discount_percent = int(
+        request.data.get('restaurant_discount_percent', profile.restaurant_discount_percent)
+    )
+    profile.shop_discount_percent = int(
+        request.data.get('shop_discount_percent', profile.shop_discount_percent)
+    )
+    profile.save()
 
     return Response({
-        'orders': {
-            'total': total_orders,
-            'pending': pending,
-            'preparing': preparing,
-            'delivering': delivering,
-            'delivered': delivered,
-            'cancelled': cancelled,
-        },
-        'revenue': {
-            'total': str(revenue_total),
-            'today': str(revenue_today),
-        },
+        'status': 'ok',
+        'category': profile.category,
+        'role': 'admin' if profile.user.is_superuser else profile.role,
+        'is_staff': profile.user.is_staff,
     })

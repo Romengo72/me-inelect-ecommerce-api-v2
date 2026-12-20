@@ -38,7 +38,7 @@ def generate_order_number():
 
 
 # ==========================================
-# 1. MENU (public)
+# 1. MENU (public — prix selon catégorie)
 # ==========================================
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -74,22 +74,18 @@ def get_menu(request):
 
 
 # ==========================================
-# 2. CRÉER UNE COMMANDE (⭐ AUTHENTIFICATION REQUISE)
+# 2. CRÉER UNE COMMANDE (auth requise)
 # ==========================================
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])  # ⭐ Changement clé : AllowAny → IsAuthenticated
+@permission_classes([IsAuthenticated])
 def create_order(request):
-    """
-    Crée une commande. EXIGE une authentification (utilisateur connecté).
-    Le nom/email du client sont pré-remplis depuis le compte connecté.
-    """
+    """Crée une commande — EXIGE un utilisateur authentifié."""
     data = request.data
     items = data.get('items', [])
 
     if not items:
         return Response({'error': 'Panier vide'}, status=status.HTTP_400_BAD_REQUEST)
 
-    # ⭐ Utilise les infos du compte par défaut, mais accepte les overrides
     name = (data.get('customer_name') or request.user.get_full_name() or request.user.username).strip()
     phone = (data.get('customer_phone') or '').strip()
     email = (data.get('customer_email') or request.user.email or '').strip()
@@ -107,10 +103,8 @@ def create_order(request):
             status=status.HTTP_400_BAD_REQUEST
         )
 
-    # ⭐ Catégorie & remise du client connecté
     client_category, discount_percent = get_client_category_and_discount(request)
 
-    # ⭐ Calcul des totaux
     subtotal = 0
     order_items_data = []
     for item_data in items:
@@ -138,7 +132,6 @@ def create_order(request):
     delivery_fee = 1000 if delivery_type == 'delivery' else 0
     total = subtotal + delivery_fee
 
-    # ⭐ Créer la commande liée au user
     order_number = generate_order_number()
     order = RestaurantOrder.objects.create(
         order_number=order_number,
@@ -158,7 +151,6 @@ def create_order(request):
     for item_data in order_items_data:
         RestaurantOrderItem.objects.create(order=order, **item_data)
 
-    # ⭐ Journal des revenus
     Revenue.objects.create(
         source='restaurant',
         amount=total,
@@ -179,7 +171,7 @@ def create_order(request):
 
 
 # ==========================================
-# 3. SUIVI DE COMMANDE (public — lookup par n°)
+# 3. SUIVI DE COMMANDE (public)
 # ==========================================
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -306,3 +298,4 @@ def restaurant_stats(request):
             'today': str(revenue_today),
         },
     })
+    
