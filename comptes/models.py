@@ -13,7 +13,6 @@ class JobPosition(models.Model):
     service = models.CharField(max_length=100, blank=True, help_text="Pôle ou service")
     description = models.TextField(blank=True)
 
-    # ⭐ Permissions par défaut du poste
     can_view_finances = models.BooleanField(default=False)
     can_manage_orders = models.BooleanField(default=False)
     can_manage_clients = models.BooleanField(default=False)
@@ -48,11 +47,9 @@ class Profile(models.Model):
     code_postal = models.CharField(max_length=20, blank=True)
     telephone = models.CharField(max_length=30, blank=True)
 
-    # Généalogie
     is_genealogy_subscriber = models.BooleanField(default=False)
     genealogy_payment_date = models.DateTimeField(null=True, blank=True)
 
-    # ⭐ HIÉRARCHIE CLIENTS
     CATEGORY_CHOICES = [
         ('simple', 'Simple'),
         ('premium', 'Premium'),
@@ -61,13 +58,11 @@ class Profile(models.Model):
     ]
     category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default='simple')
 
-    # ⭐ DROITS ACCORDÉS PAR L'ADMIN selon la catégorie
     can_access_genealogy = models.BooleanField(default=False)
     can_access_shop_discount = models.BooleanField(default=False)
     can_access_legend = models.BooleanField(default=False)
     can_access_restaurant_discount = models.BooleanField(default=False)
 
-    # ⭐ REMISES PERSONNALISÉES (%)
     restaurant_discount_percent = models.IntegerField(
         default=0, help_text="Remise restaurant en %"
     )
@@ -75,22 +70,19 @@ class Profile(models.Model):
         default=0, help_text="Remise Me_Shop en %"
     )
 
-    # ⭐ RÔLE MÉTIER
     ROLE_CHOICES = [
         ('client', 'Client'),
+        ('agent', 'Agent (sans responsabilité)'),
         ('gestionnaire', 'Gestionnaire'),
         ('admin', 'Administrateur'),
     ]
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='client')
 
-    # ⭐ DISTINCTION EMPLOYÉ / CLIENT
     is_employee = models.BooleanField(
         default=False,
         help_text="True = employé de la structure (créé par admin), False = client"
     )
 
-    # ⭐ POSTE OCCUPÉ DANS LA STRUCTURE
-    # (JobPosition est défini ci-dessus → pas de NameError)
     position = models.ForeignKey(
         JobPosition,
         on_delete=models.SET_NULL,
@@ -105,10 +97,9 @@ class Profile(models.Model):
 
 
 # ==========================================
-# 2. SITE SETTINGS — Paramètres du site
+# 2. SITE SETTINGS
 # ==========================================
 class SiteSettings(models.Model):
-    """Configuration globale du site (gérée par l'admin)"""
     id = models.BigAutoField(primary_key=True)
     ticker_enabled = models.BooleanField(default=True)
     ticker_text = models.TextField(
@@ -126,10 +117,9 @@ class SiteSettings(models.Model):
 
 
 # ==========================================
-# 3. ADZONE — Zones publicitaires
+# 3. ADZONE
 # ==========================================
 class AdZone(models.Model):
-    """Zones publicitaires administrables"""
     POSITIONS = [
         ('hero', 'Sous le Hero'),
         ('middle', 'Section centrale'),
@@ -159,10 +149,9 @@ class AdZone(models.Model):
 
 
 # ==========================================
-# 4. POLENEWS — Actualités par pôle
+# 4. POLENEWS
 # ==========================================
 class PoleNews(models.Model):
-    """Actualités par pôle d'activité (admin-managed)"""
     POLES = [
         ('commerce', 'Commerce Général'),
         ('informatique', 'Électronique & Informatique'),
@@ -191,10 +180,9 @@ class PoleNews(models.Model):
 
 
 # ==========================================
-# 5. SITEVISIT — Compteur visiteurs
+# 5. SITEVISIT
 # ==========================================
 class SiteVisit(models.Model):
-    """Enregistrement des visites pour compteur"""
     ip_address = models.GenericIPAddressField()
     user_agent = models.TextField(blank=True)
     path = models.CharField(max_length=500, blank=True)
@@ -210,26 +198,22 @@ class SiteVisit(models.Model):
 
 
 # ==========================================
-# 6. EMPLOYEEPERMISSION — Permissions granulaires
+# 6. EMPLOYEEPERMISSION
 # ==========================================
 class EmployeePermission(models.Model):
-    """Permissions granulaires pour les employés/gestionnaires"""
     user = models.OneToOneField(
         User, on_delete=models.CASCADE, related_name='employee_permissions'
     )
 
-    # ⭐ Gestion commerciale et financière
     can_view_finances = models.BooleanField(default=True)
     can_manage_orders = models.BooleanField(default=True)
     can_manage_clients = models.BooleanField(default=True)
     can_manage_messages = models.BooleanField(default=True)
 
-    # ⭐ Gestion contenu
     can_manage_news = models.BooleanField(default=False)
     can_manage_ads = models.BooleanField(default=False)
     can_manage_ticker = models.BooleanField(default=False)
 
-    # ⭐ Gestion équipe
     can_manage_employees = models.BooleanField(default=False)
     can_access_chat = models.BooleanField(default=True)
     can_view_visitors = models.BooleanField(default=True)
@@ -246,10 +230,9 @@ class EmployeePermission(models.Model):
 
 
 # ==========================================
-# 7. CONTACTMESSAGE — Formulaire de contact
+# 7. CONTACTMESSAGE
 # ==========================================
 class ContactMessage(models.Model):
-    """Messages du formulaire de contact"""
     name = models.CharField(max_length=200)
     email = models.EmailField()
     phone = models.CharField(max_length=30, blank=True)
@@ -271,10 +254,9 @@ class ContactMessage(models.Model):
 
 
 # ==========================================
-# 8. SUBSCRIPTIONPLAN — Plans d'abonnement
+# 8. SUBSCRIPTIONPLAN
 # ==========================================
 class SubscriptionPlan(models.Model):
-    """Offres d'abonnement par catégorie (admin-managed)"""
     CATEGORY_CHOICES = [
         ('simple', 'Simple (Gratuit)'),
         ('premium', 'Premium'),
@@ -301,10 +283,9 @@ class SubscriptionPlan(models.Model):
 
 
 # ==========================================
-# 9. REVENUE — Journal des revenus
+# 9. REVENUE
 # ==========================================
 class Revenue(models.Model):
-    """Journal des revenus pour le tableau de bord financier"""
     SOURCES = [
         ('genealogy', 'Généalogie'),
         ('shop', 'Me_Shop'),
