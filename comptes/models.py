@@ -5,6 +5,40 @@ from django.utils import timezone
 
 
 # ==========================================
+# 0. JOBPOSITION — Postes de la structure
+# ==========================================
+class JobPosition(models.Model):
+    """Poste / fonction dans la structure ME INELECT (template de permissions)"""
+    name = models.CharField(max_length=100, unique=True)
+    service = models.CharField(max_length=100, blank=True, help_text="Pôle ou service")
+    description = models.TextField(blank=True)
+
+    # ⭐ Permissions par défaut du poste
+    can_view_finances = models.BooleanField(default=False)
+    can_manage_orders = models.BooleanField(default=False)
+    can_manage_clients = models.BooleanField(default=False)
+    can_manage_messages = models.BooleanField(default=False)
+    can_manage_news = models.BooleanField(default=False)
+    can_manage_ads = models.BooleanField(default=False)
+    can_manage_ticker = models.BooleanField(default=False)
+    can_manage_employees = models.BooleanField(default=False)
+    can_access_chat = models.BooleanField(default=True)
+    can_view_visitors = models.BooleanField(default=False)
+
+    is_active = models.BooleanField(default=True)
+    order = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['order', 'name']
+        verbose_name = "Poste"
+        verbose_name_plural = "Postes"
+
+    def __str__(self):
+        return self.name + (f" ({self.service})" if self.service else "")
+
+
+# ==========================================
 # 1. PROFILE — Profil utilisateur étendu
 # ==========================================
 class Profile(models.Model):
@@ -14,7 +48,7 @@ class Profile(models.Model):
     code_postal = models.CharField(max_length=20, blank=True)
     telephone = models.CharField(max_length=30, blank=True)
 
-    # Généalogie (ancien système de paiement)
+    # Généalogie
     is_genealogy_subscriber = models.BooleanField(default=False)
     genealogy_payment_date = models.DateTimeField(null=True, blank=True)
 
@@ -53,6 +87,17 @@ class Profile(models.Model):
     is_employee = models.BooleanField(
         default=False,
         help_text="True = employé de la structure (créé par admin), False = client"
+    )
+
+    # ⭐ POSTE OCCUPÉ DANS LA STRUCTURE
+    # (JobPosition est défini ci-dessus → pas de NameError)
+    position = models.ForeignKey(
+        JobPosition,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='employees',
+        help_text="Poste occupé (pour les employés uniquement)"
     )
 
     def __str__(self):

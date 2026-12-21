@@ -30,6 +30,7 @@ from .models import (
     ContactMessage,
     Revenue,
     SubscriptionPlan,
+    JobPosition,
 )
 
 
@@ -742,3 +743,35 @@ def delete_employee(request, user_id):
     user.is_staff = False
     user.save()
     return Response({'status': 'ok', 'message': f'{user.username} désactivé'})
+
+
+# ==========================================
+# 14. LISTE DES POSTES
+# ==========================================
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_positions(request):
+    """Retourne les postes actifs avec leurs permissions par défaut"""
+    positions = JobPosition.objects.filter(is_active=True)
+    data = []
+    for p in positions:
+        data.append({
+            'id': p.id,
+            'name': p.name,
+            'service': p.service,
+            'description': p.description,
+            'order': p.order,
+            'permissions': {
+                'can_view_finances': p.can_view_finances,
+                'can_manage_orders': p.can_manage_orders,
+                'can_manage_clients': p.can_manage_clients,
+                'can_manage_messages': p.can_manage_messages,
+                'can_manage_news': p.can_manage_news,
+                'can_manage_ads': p.can_manage_ads,
+                'can_manage_ticker': p.can_manage_ticker,
+                'can_manage_employees': p.can_manage_employees,
+                'can_access_chat': p.can_access_chat,
+                'can_view_visitors': p.can_view_visitors,
+            },
+        })
+    return Response(data)

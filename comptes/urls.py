@@ -59,4 +59,6 @@ urlpatterns = [
     path('employees-permissions/', views.list_employees_permissions, name='list_employees_permissions'),
     path('update-employee-permissions/', views.update_employee_permissions, name='update_employee_permissions'),
     path('my-permissions/', views.get_my_permissions, name='get_my_permissions'),
+
+    path('positions/', views.list_positions, name='list_positions'),
 ]

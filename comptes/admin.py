@@ -4,6 +4,7 @@ from .models import (
     Profile, SiteSettings, AdZone, PoleNews, SiteVisit, EmployeePermission, SubscriptionPlan, Revenue
 )
 from .models import ContactMessage
+from .models import JobPosition
 
 
 @admin.register(SiteSettings)
@@ -52,5 +53,14 @@ class RevenueAdmin(admin.ModelAdmin):
     list_filter = ('source', 'created_at')
     search_fields = ('description', 'reference')
     readonly_fields = ('created_at',)    
+
+
+@admin.register(JobPosition)
+class JobPositionAdmin(admin.ModelAdmin):
+    list_display = ('name', 'service', 'order', 'is_active',
+                    'can_view_finances', 'can_manage_orders', 'can_manage_clients')
+    list_filter = ('is_active', 'service')
+    list_editable = ('order', 'is_active')
+    search_fields = ('name', 'service', 'description')
 
 # ... enregistrement Profile existant si ce n'est pas fait ...
