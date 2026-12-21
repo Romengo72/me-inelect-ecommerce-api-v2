@@ -1,33 +1,31 @@
+# comptes/models.py
 from django.db import models
 from django.contrib.auth.models import User
-from django.db.models.signals import post_save
-from django.dispatch import receiver
 from django.utils import timezone
 
+
+# ==========================================
+# 1. PROFILE — Profil utilisateur étendu
+# ==========================================
 class Profile(models.Model):
-    """Modèle pour les informations supplémentaires du client"""
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
-    adresse = models.TextField(blank=True, verbose_name="Adresse")
-    ville = models.CharField(max_length=100, blank=True, verbose_name="Ville")
-    code_postal = models.CharField(max_length=10, blank=True, verbose_name="Code postal")
-    telephone = models.CharField(max_length=15, blank=True, verbose_name="Téléphone")
+    adresse = models.CharField(max_length=255, blank=True)
+    ville = models.CharField(max_length=100, blank=True)
+    code_postal = models.CharField(max_length=20, blank=True)
+    telephone = models.CharField(max_length=30, blank=True)
+
+    # Généalogie (ancien système de paiement)
     is_genealogy_subscriber = models.BooleanField(default=False)
     genealogy_payment_date = models.DateTimeField(null=True, blank=True)
 
-    class Meta:
-        verbose_name = "Profil"
-        verbose_name_plural = "Profils"
-
-    # ⭐ HIÉRARCHIE CLIENTS (nouvelle architecture)
+    # ⭐ HIÉRARCHIE CLIENTS
     CATEGORY_CHOICES = [
         ('simple', 'Simple'),
         ('premium', 'Premium'),
         ('vip', 'VIP'),
         ('legendaire', 'Légendaire'),
     ]
-    category = models.CharField(
-        max_length=20, choices=CATEGORY_CHOICES, default='simple'
-    )
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default='simple')
 
     # ⭐ DROITS ACCORDÉS PAR L'ADMIN selon la catégorie
     can_access_genealogy = models.BooleanField(default=False)
@@ -43,33 +41,27 @@ class Profile(models.Model):
         default=0, help_text="Remise Me_Shop en %"
     )
 
-    # ⭐ RÔLE MÉTIER (distinct du is_staff Django)
+    # ⭐ RÔLE MÉTIER
     ROLE_CHOICES = [
         ('client', 'Client'),
         ('gestionnaire', 'Gestionnaire'),
         ('admin', 'Administrateur'),
     ]
-    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='client')        
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='client')
+
+    # ⭐ DISTINCTION EMPLOYÉ / CLIENT
+    is_employee = models.BooleanField(
+        default=False,
+        help_text="True = employé de la structure (créé par admin), False = client"
+    )
 
     def __str__(self):
         return f"Profil de {self.user.username}"
 
-# Signal pour créer automatiquement un profil lors de la création d'un utilisateur
-@receiver(post_save, sender=User)
-def create_user_profile(sender, instance, created, **kwargs):
-    if created:
-        Profile.objects.create(user=instance)
-
-@receiver(post_save, sender=User)
-def save_user_profile(sender, instance, **kwargs):
-    instance.profile.save()
-    
-# Create your models here.
 
 # ==========================================
-# ⭐ NOUVEAUX MODÈLES — Portail ME INELECT
+# 2. SITE SETTINGS — Paramètres du site
 # ==========================================
-
 class SiteSettings(models.Model):
     """Configuration globale du site (gérée par l'admin)"""
     id = models.BigAutoField(primary_key=True)
@@ -88,6 +80,9 @@ class SiteSettings(models.Model):
         return "Paramètres du site"
 
 
+# ==========================================
+# 3. ADZONE — Zones publicitaires
+# ==========================================
 class AdZone(models.Model):
     """Zones publicitaires administrables"""
     POSITIONS = [
@@ -118,6 +113,9 @@ class AdZone(models.Model):
         return f"{self.title} ({self.get_position_display()})"
 
 
+# ==========================================
+# 4. POLENEWS — Actualités par pôle
+# ==========================================
 class PoleNews(models.Model):
     """Actualités par pôle d'activité (admin-managed)"""
     POLES = [
@@ -147,6 +145,9 @@ class PoleNews(models.Model):
         return f"[{self.get_pole_display()}] {self.title}"
 
 
+# ==========================================
+# 5. SITEVISIT — Compteur visiteurs
+# ==========================================
 class SiteVisit(models.Model):
     """Enregistrement des visites pour compteur"""
     ip_address = models.GenericIPAddressField()
@@ -159,9 +160,15 @@ class SiteVisit(models.Model):
         verbose_name = "Visite"
         verbose_name_plural = "Visites"
 
+    def __str__(self):
+        return f"{self.ip_address} → {self.path}"
 
+
+# ==========================================
+# 6. EMPLOYEEPERMISSION — Permissions granulaires
+# ==========================================
 class EmployeePermission(models.Model):
-    """Permissions granulaires pour les gestionnaires et employés"""
+    """Permissions granulaires pour les employés/gestionnaires"""
     user = models.OneToOneField(
         User, on_delete=models.CASCADE, related_name='employee_permissions'
     )
@@ -185,14 +192,42 @@ class EmployeePermission(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        verbose_name = "Permission employé"
+        verbose_name_plural = "Permissions employés"
+
     def __str__(self):
-        return f"Permissions de {self.user.username}"        
+        return f"Permissions de {self.user.username}"
 
 
 # ==========================================
-# ⭐ NOUVEAUX MODÈLES — Hiérarchie & Finances
+# 7. CONTACTMESSAGE — Formulaire de contact
 # ==========================================
+class ContactMessage(models.Model):
+    """Messages du formulaire de contact"""
+    name = models.CharField(max_length=200)
+    email = models.EmailField()
+    phone = models.CharField(max_length=30, blank=True)
+    subject = models.CharField(max_length=200)
+    message = models.TextField()
+    is_read = models.BooleanField(default=False)
+    is_spam = models.BooleanField(default=False)
+    ip_address = models.GenericIPAddressField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
 
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = "Message de contact"
+        verbose_name_plural = "Messages de contact"
+
+    def __str__(self):
+        return f"[{self.subject}] {self.name} <{self.email}>"
+
+
+# ==========================================
+# 8. SUBSCRIPTIONPLAN — Plans d'abonnement
+# ==========================================
 class SubscriptionPlan(models.Model):
     """Offres d'abonnement par catégorie (admin-managed)"""
     CATEGORY_CHOICES = [
@@ -220,6 +255,9 @@ class SubscriptionPlan(models.Model):
         return self.name
 
 
+# ==========================================
+# 9. REVENUE — Journal des revenus
+# ==========================================
 class Revenue(models.Model):
     """Journal des revenus pour le tableau de bord financier"""
     SOURCES = [
@@ -248,24 +286,3 @@ class Revenue(models.Model):
 
     def __str__(self):
         return f"[{self.get_source_display()}] {self.amount} XAF — {self.description[:50]}"
-
-class ContactMessage(models.Model):
-    """Messages du formulaire de contact"""
-    name = models.CharField(max_length=200)
-    email = models.EmailField()
-    phone = models.CharField(max_length=30, blank=True)
-    subject = models.CharField(max_length=200)
-    message = models.TextField()
-    is_read = models.BooleanField(default=False)
-    is_spam = models.BooleanField(default=False)
-    ip_address = models.GenericIPAddressField(blank=True, null=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    read_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ['-created_at']
-        verbose_name = "Message de contact"
-        verbose_name_plural = "Messages de contact"
-
-    def __str__(self):
-        return f"[{self.subject}] {self.name} <{self.email}>"        
