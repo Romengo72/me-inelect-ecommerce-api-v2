@@ -3,11 +3,14 @@ from django.shortcuts import render, redirect
 from django.contrib.auth import login, authenticate
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
-from django.contrib.auth.models import User
+from django.contrib.auth.models import User, Group, Permission
 from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from django.utils import timezone
 from django.db.models import Q, Sum, Count
+from django.utils.crypto import get_random_string
+from django.core.mail import send_mail
+from django.conf import settings
 from datetime import timedelta
 
 from rest_framework.decorators import api_view, permission_classes
@@ -99,12 +102,16 @@ def dashboard_stats(request):
         try:
             perm = EmployeePermission.objects.get(user=emp)
             perms = {
-                'can_access_chat': perm.can_access_chat,
+                'can_view_finances': perm.can_view_finances,
+                'can_manage_orders': perm.can_manage_orders,
+                'can_manage_clients': perm.can_manage_clients,
+                'can_manage_messages': perm.can_manage_messages,
                 'can_manage_news': perm.can_manage_news,
                 'can_manage_ads': perm.can_manage_ads,
                 'can_manage_ticker': perm.can_manage_ticker,
-                'can_view_visitors': perm.can_view_visitors,
                 'can_manage_employees': perm.can_manage_employees,
+                'can_access_chat': perm.can_access_chat,
+                'can_view_visitors': perm.can_view_visitors,
             }
         except EmployeePermission.DoesNotExist:
             perms = None
@@ -221,7 +228,7 @@ def track_visit(request):
 
 
 # ==========================================
-# 8. FORMULAIRE DE CONTACT
+# 7. CONTACT
 # ==========================================
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -285,7 +292,7 @@ def mark_message_read(request, message_id):
 
 
 # ==========================================
-# 9. RECHERCHE GLOBALE
+# 8. RECHERCHE GLOBALE
 # ==========================================
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -326,7 +333,7 @@ def search_all(request):
 
 
 # ==========================================
-# 10. DASHBOARD FINANCIER
+# 9. DASHBOARD FINANCIER
 # ==========================================
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
@@ -412,15 +419,14 @@ def financial_dashboard(request):
 
 
 # ==========================================
-# 11. GESTION CATÉGORIES & RÔLES
+# 10. GESTION CLIENTS (uniquement les non-employés)
 # ==========================================
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
 def list_clients_by_category(request):
-    profiles = Profile.objects.select_related('user').all()
+    profiles = Profile.objects.filter(is_employee=False).select_related('user')
     data = []
     for p in profiles:
-        effective_role = 'admin' if p.user.is_superuser else p.role
         data.append({
             'user_id': p.user.id,
             'username': p.user.username,
@@ -433,10 +439,7 @@ def list_clients_by_category(request):
             'can_access_restaurant_discount': p.can_access_restaurant_discount,
             'restaurant_discount_percent': p.restaurant_discount_percent,
             'shop_discount_percent': p.shop_discount_percent,
-            'role': effective_role,
             'is_genealogy_subscriber': p.is_genealogy_subscriber,
-            'is_staff': p.user.is_staff,
-            'is_superuser': p.user.is_superuser,
         })
     return Response(data)
 
@@ -444,46 +447,15 @@ def list_clients_by_category(request):
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def update_client_category(request):
-    from django.contrib.auth.models import Group, Permission
-
     user_id = request.data.get('user_id')
     category = request.data.get('category')
-    role = request.data.get('role')
-
     try:
         profile = Profile.objects.get(user_id=user_id)
     except Profile.DoesNotExist:
         return Response({'error': 'Profil introuvable'}, status=404)
 
-    if role in ['client', 'gestionnaire', 'admin']:
-        if role == 'admin' and not request.user.is_superuser:
-            return Response(
-                {'error': "Seul un administrateur peut attribuer le rôle admin."},
-                status=403
-            )
-
-        profile.role = role
-        user = profile.user
-
-        if role == 'admin':
-            user.is_superuser = True
-            user.is_staff = True
-        elif role == 'gestionnaire':
-            user.is_superuser = False
-            user.is_staff = True
-            group, _ = Group.objects.get_or_create(name='Gestionnaires')
-            group.permissions.set(Permission.objects.all())
-            user.groups.add(group)
-        else:
-            user.is_superuser = False
-            user.is_staff = False
-            try:
-                g = Group.objects.get(name='Gestionnaires')
-                user.groups.remove(g)
-            except Group.DoesNotExist:
-                pass
-
-        user.save()
+    if profile.is_employee:
+        return Response({'error': 'Utilisez la gestion des employés.'}, status=400)
 
     if category in ['simple', 'premium', 'vip', 'legendaire']:
         profile.category = category
@@ -508,21 +480,15 @@ def update_client_category(request):
     )
     profile.save()
 
-    return Response({
-        'status': 'ok',
-        'category': profile.category,
-        'role': 'admin' if profile.user.is_superuser else profile.role,
-        'is_staff': profile.user.is_staff,
-    })
+    return Response({'status': 'ok', 'category': profile.category})
+
 
 # ==========================================
-# 12. GESTION DES PERMISSIONS GESTIONNAIRE
+# 11. GESTION EMPLOYÉS (créés par admin)
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
 def list_employees_permissions(request):
-    """Liste tous les gestionnaires/employés avec leurs permissions"""
     users = User.objects.filter(is_staff=True, is_superuser=False)
     data = []
     for u in users:
@@ -555,7 +521,6 @@ def list_employees_permissions(request):
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def update_employee_permissions(request):
-    """Met à jour les permissions granulaires d'un employé/gestionnaire"""
     user_id = request.data.get('user_id')
     perms = request.data.get('permissions', {})
 
@@ -565,10 +530,7 @@ def update_employee_permissions(request):
         return Response({'error': 'Utilisateur introuvable'}, status=404)
 
     if user.is_superuser:
-        return Response(
-            {'error': 'Impossible de modifier les permissions d\'un superuser'},
-            status=400
-        )
+        return Response({'error': 'Impossible de modifier un superuser'}, status=400)
 
     perm_obj, _ = EmployeePermission.objects.get_or_create(user=user)
     allowed_keys = [
@@ -582,84 +544,201 @@ def update_employee_permissions(request):
             setattr(perm_obj, key, bool(value))
     perm_obj.save()
 
-    return Response({
-        'status': 'ok',
-        'user': user.username,
-        'permissions': {
-            'can_view_finances': perm_obj.can_view_finances,
-            'can_manage_orders': perm_obj.can_manage_orders,
-            'can_manage_clients': perm_obj.can_manage_clients,
-            'can_manage_messages': perm_obj.can_manage_messages,
-            'can_manage_news': perm_obj.can_manage_news,
-            'can_manage_ads': perm_obj.can_manage_ads,
-            'can_manage_ticker': perm_obj.can_manage_ticker,
-            'can_manage_employees': perm_obj.can_manage_employees,
-            'can_access_chat': perm_obj.can_access_chat,
-            'can_view_visitors': perm_obj.can_view_visitors,
-        },
-    })
+    return Response({'status': 'ok', 'user': user.username})
 
 
 @api_view(['GET'])
 @permission_classes([IsAdminUser])
 def get_my_permissions(request):
-    """Retourne les permissions de l'utilisateur connecté (pour le frontend)"""
     user = request.user
-
-    # Superuser → tout autorisé
     if user.is_superuser:
         return Response({
             'is_superuser': True,
             'is_gestionnaire': False,
             'permissions': {
-                'can_view_finances': True,
-                'can_manage_orders': True,
-                'can_manage_clients': True,
-                'can_manage_messages': True,
-                'can_manage_news': True,
-                'can_manage_ads': True,
-                'can_manage_ticker': True,
-                'can_manage_employees': True,
-                'can_access_chat': True,
-                'can_view_visitors': True,
+                'can_view_finances': True, 'can_manage_orders': True,
+                'can_manage_clients': True, 'can_manage_messages': True,
+                'can_manage_news': True, 'can_manage_ads': True,
+                'can_manage_ticker': True, 'can_manage_employees': True,
+                'can_access_chat': True, 'can_view_visitors': True,
             }
         })
-
-    # Gestionnaire → ses permissions
     try:
         p = user.employee_permissions
-        return Response({
-            'is_superuser': False,
-            'is_gestionnaire': True,
-            'permissions': {
-                'can_view_finances': p.can_view_finances,
-                'can_manage_orders': p.can_manage_orders,
-                'can_manage_clients': p.can_manage_clients,
-                'can_manage_messages': p.can_manage_messages,
-                'can_manage_news': p.can_manage_news,
-                'can_manage_ads': p.can_manage_ads,
-                'can_manage_ticker': p.can_manage_ticker,
-                'can_manage_employees': p.can_manage_employees,
-                'can_access_chat': p.can_access_chat,
-                'can_view_visitors': p.can_view_visitors,
-            }
-        })
     except EmployeePermission.DoesNotExist:
-        # Créer avec permissions par défaut
         p, _ = EmployeePermission.objects.get_or_create(user=user)
-        return Response({
-            'is_superuser': False,
-            'is_gestionnaire': True,
-            'permissions': {
-                'can_view_finances': p.can_view_finances,
-                'can_manage_orders': p.can_manage_orders,
-                'can_manage_clients': p.can_manage_clients,
-                'can_manage_messages': p.can_manage_messages,
-                'can_manage_news': p.can_manage_news,
-                'can_manage_ads': p.can_manage_ads,
-                'can_manage_ticker': p.can_manage_ticker,
-                'can_manage_employees': p.can_manage_employees,
-                'can_access_chat': p.can_access_chat,
-                'can_view_visitors': p.can_view_visitors,
+    return Response({
+        'is_superuser': False,
+        'is_gestionnaire': True,
+        'permissions': {
+            'can_view_finances': p.can_view_finances,
+            'can_manage_orders': p.can_manage_orders,
+            'can_manage_clients': p.can_manage_clients,
+            'can_manage_messages': p.can_manage_messages,
+            'can_manage_news': p.can_manage_news,
+            'can_manage_ads': p.can_manage_ads,
+            'can_manage_ticker': p.can_manage_ticker,
+            'can_manage_employees': p.can_manage_employees,
+            'can_access_chat': p.can_access_chat,
+            'can_view_visitors': p.can_view_visitors,
+        }
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def create_employee(request):
+    from allauth.account.models import EmailAddress
+
+    data = request.data
+    username = (data.get('username') or '').strip()
+    email = (data.get('email') or '').strip()
+    full_name = (data.get('full_name') or '').strip()
+    phone = (data.get('phone') or '').strip()
+    role = data.get('role', 'gestionnaire')
+    permissions_data = data.get('permissions', {})
+    password = data.get('password')
+
+    if not username or not email:
+        return Response({'error': 'Username et email obligatoires'}, status=400)
+    if User.objects.filter(username=username).exists():
+        return Response({'error': 'Username déjà utilisé'}, status=400)
+    if User.objects.filter(email=email).exists():
+        return Response({'error': 'Email déjà utilisé'}, status=400)
+
+    if not password:
+        password = get_random_string(12)
+
+    try:
+        user = User.objects.create_user(
+            username=username, email=email, password=password,
+            first_name=full_name,
+        )
+    except Exception as e:
+        return Response({'error': str(e)}, status=400)
+
+    EmailAddress.objects.create(
+        user=user, email=email, verified=True, primary=True
+    )
+
+    profile, _ = Profile.objects.get_or_create(user=user)
+    profile.phone = phone
+    profile.is_employee = True
+    profile.role = role
+    profile.category = 'simple'
+
+    if role == 'gestionnaire':
+        user.is_staff = True
+        user.is_superuser = False
+        group, _ = Group.objects.get_or_create(name='Gestionnaires')
+        group.permissions.set(Permission.objects.all())
+        user.groups.add(group)
+    elif role == 'admin':
+        user.is_staff = True
+        user.is_superuser = True
+
+    user.save()
+    profile.save()
+
+    perm_obj, _ = EmployeePermission.objects.get_or_create(user=user)
+    allowed_keys = [
+        'can_view_finances', 'can_manage_orders', 'can_manage_clients',
+        'can_manage_messages', 'can_manage_news', 'can_manage_ads',
+        'can_manage_ticker', 'can_manage_employees', 'can_access_chat',
+        'can_view_visitors',
+    ]
+    for key, value in permissions_data.items():
+        if key in allowed_keys:
+            setattr(perm_obj, key, bool(value))
+    perm_obj.save()
+
+    try:
+        send_mail(
+            subject='[ME INELECT] Vos identifiants employé',
+            message=f"""Bonjour {full_name or username},
+
+Votre compte employé ME INELECT a été créé.
+
+Identifiants :
+- Username : {username}
+- Email : {email}
+- Mot de passe temporaire : {password}
+
+Connexion : https://www.me-inelect-online.cm/login
+
+Cordialement,
+L'équipe ME INELECT""",
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=True,
+        )
+    except Exception as e:
+        print(f"⚠️ Email non envoyé : {e}")
+
+    return Response({
+        'status': 'ok',
+        'user_id': user.id,
+        'username': username,
+        'email': email,
+        'role': role,
+        'password_temp': password,
+        'message': f'Employé {username} créé avec succès',
+    }, status=201)
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_employees(request):
+    employees = Profile.objects.filter(is_employee=True).select_related('user')
+    data = []
+    for p in employees:
+        try:
+            perm = p.user.employee_permissions
+            permissions = {
+                'can_view_finances': perm.can_view_finances,
+                'can_manage_orders': perm.can_manage_orders,
+                'can_manage_clients': perm.can_manage_clients,
+                'can_manage_messages': perm.can_manage_messages,
+                'can_manage_news': perm.can_manage_news,
+                'can_manage_ads': perm.can_manage_ads,
+                'can_manage_ticker': perm.can_manage_ticker,
+                'can_manage_employees': perm.can_manage_employees,
+                'can_access_chat': perm.can_access_chat,
+                'can_view_visitors': perm.can_view_visitors,
             }
-        })    
+        except EmployeePermission.DoesNotExist:
+            permissions = None
+
+        data.append({
+            'id': p.user.id,
+            'username': p.user.username,
+            'email': p.user.email,
+            'full_name': p.user.get_full_name() or p.user.username,
+            'phone': p.phone or '',
+            'role': 'admin' if p.user.is_superuser else p.role,
+            'is_active': p.user.is_active,
+            'is_superuser': p.user.is_superuser,
+            'permissions': permissions,
+            'created_at': p.user.date_joined,
+        })
+    return Response(data)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAdminUser])
+def delete_employee(request, user_id):
+    try:
+        user = User.objects.get(id=user_id)
+        profile = user.profile
+    except (User.DoesNotExist, Profile.DoesNotExist):
+        return Response({'error': 'Employé introuvable'}, status=404)
+
+    if user.is_superuser:
+        return Response({'error': 'Impossible de désactiver un superuser'}, status=400)
+    if not profile.is_employee:
+        return Response({'error': 'Cet utilisateur n\'est pas un employé'}, status=400)
+
+    user.is_active = False
+    user.is_staff = False
+    user.save()
+    return Response({'status': 'ok', 'message': f'{user.username} désactivé'})
