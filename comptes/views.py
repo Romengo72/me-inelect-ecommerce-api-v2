@@ -882,3 +882,54 @@ def me_info(request):
         } if profile.position else None,
         'permissions': perms,
     })
+
+# ==========================================
+# 15. LISTE DES EMPLOYÉS POUR DM (tous les employés, pas seulement admin)
+# ==========================================
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def list_employees_for_dm(request):
+    """
+    Retourne la liste des employés disponibles pour la messagerie privée.
+    - Superuser/gestionnaire : voit tous les employés
+    - Agent : voit seulement les gestionnaires et superusers
+    """
+    user = request.user
+    is_agent = not user.is_staff and hasattr(user, 'profile') and user.profile.is_employee
+
+    if is_agent:
+        # Un agent peut parler aux gestionnaires et superusers
+        employees = User.objects.filter(
+            Q(is_superuser=True) | Q(is_staff=True)
+        ).exclude(id=user.id)
+    else:
+        # Gestionnaire/admin voit tous les employés sauf lui-même
+        employees = User.objects.filter(
+            profile__is_employee=True
+        ).exclude(id=user.id)
+
+    data = []
+    for emp in employees:
+        try:
+            profile = emp.profile
+            position_name = profile.position.name if profile.position else None
+            position_service = profile.position.service if profile.position else None
+        except Exception:
+            position_name = None
+            position_service = None
+
+        data.append({
+            'id': emp.id,
+            'username': emp.username,
+            'full_name': emp.get_full_name() or emp.username,
+            'email': emp.email,
+            'role': (
+                'admin' if emp.is_superuser else
+                'gestionnaire' if emp.is_staff else
+                'agent'
+            ),
+            'position_name': position_name,
+            'position_service': position_service,
+        })
+    return Response(data)    
