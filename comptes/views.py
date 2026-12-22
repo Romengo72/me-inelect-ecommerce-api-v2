@@ -884,9 +884,8 @@ def me_info(request):
     })
 
 # ==========================================
-# 15. LISTE DES EMPLOYÉS POUR DM (tous les employés, pas seulement admin)
+# 15. LISTE DES EMPLOYÉS POUR DM
 # ==========================================
-
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def list_employees_for_dm(request):
@@ -896,15 +895,18 @@ def list_employees_for_dm(request):
     - Agent : voit seulement les gestionnaires et superusers
     """
     user = request.user
-    is_agent = not user.is_staff and hasattr(user, 'profile') and user.profile.is_employee
+    try:
+        profile = user.profile
+    except Profile.DoesNotExist:
+        return Response([])
+
+    is_agent = not user.is_staff and profile.is_employee
 
     if is_agent:
-        # Un agent peut parler aux gestionnaires et superusers
         employees = User.objects.filter(
             Q(is_superuser=True) | Q(is_staff=True)
         ).exclude(id=user.id)
     else:
-        # Gestionnaire/admin voit tous les employés sauf lui-même
         employees = User.objects.filter(
             profile__is_employee=True
         ).exclude(id=user.id)
@@ -912,9 +914,9 @@ def list_employees_for_dm(request):
     data = []
     for emp in employees:
         try:
-            profile = emp.profile
-            position_name = profile.position.name if profile.position else None
-            position_service = profile.position.service if profile.position else None
+            p = emp.profile
+            position_name = p.position.name if p.position else None
+            position_service = p.position.service if p.position else None
         except Exception:
             position_name = None
             position_service = None
@@ -932,8 +934,10 @@ def list_employees_for_dm(request):
             'position_name': position_name,
             'position_service': position_service,
         })
+    return Response(data)
 
-        # ==========================================
+
+# ==========================================
 # 16. SALLES ACCESSIBLES SELON LE POSTE
 # ==========================================
 @api_view(['GET'])
@@ -944,15 +948,16 @@ def my_rooms(request):
     try:
         profile = user.profile
     except Profile.DoesNotExist:
-        return Response({'rooms': []})
+        return Response({
+            'position_name': None,
+            'position_service': None,
+            'rooms': [{'id': 'general', 'label': '💬 Général', 'desc': 'Discussion générale'}],
+        })
 
-    position_name = profile.position.name if profile.position else None
     position_service = profile.position.service if profile.position else None
 
-    # Salles de base pour tous les employés
     rooms = [{'id': 'general', 'label': '💬 Général', 'desc': 'Discussion générale'}]
 
-    # Salles selon le service/poste
     service_rooms = {
         'Direction': [{'id': 'direction', 'label': '👔 Direction', 'desc': 'Canal direction'}],
         'Finances': [{'id': 'finances', 'label': '💰 Finances', 'desc': 'Équipe comptable'}],
@@ -968,12 +973,10 @@ def my_rooms(request):
     if position_service and position_service in service_rooms:
         rooms.extend(service_rooms[position_service])
 
-    # Superuser/gestionnaire voit tout
     if user.is_superuser:
         for r in service_rooms.values():
             rooms.extend(r)
 
-    # Dédupliquer
     seen = set()
     unique_rooms = []
     for r in rooms:
@@ -982,7 +985,7 @@ def my_rooms(request):
             unique_rooms.append(r)
 
     return Response({
-        'position_name': position_name,
+        'position_name': profile.position.name if profile.position else None,
         'position_service': position_service,
         'rooms': unique_rooms,
     })
