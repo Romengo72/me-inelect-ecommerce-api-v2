@@ -272,7 +272,7 @@ def list_contact_messages(request):
     if request.query_params.get('unread') == '1':
         qs = qs.filter(is_read=False)
     data = [{
-        'id': m.id, 'name': m.name, 'email': m.email, 'phone': m.phone,
+        'id': m.id, 'name': m.name, 'email': m.email, 'phone': m.telephone,
         'subject': m.subject, 'message': m.message,
         'is_read': m.is_read, 'is_spam': m.is_spam, 'created_at': m.created_at,
     } for m in qs[:100]]
@@ -624,7 +624,7 @@ def create_employee(request):
     )
 
     profile, _ = Profile.objects.get_or_create(user=user)
-    profile.phone = phone
+    profile.telephone = phone
     profile.is_employee = True
     profile.category = 'simple'
 
@@ -755,7 +755,7 @@ def list_employees(request):
             'username': p.user.username,
             'email': p.user.email,
             'full_name': p.user.get_full_name() or p.user.username,
-            'phone': p.phone or '',
+            'phone': p.telephone or '',
             'role': (
                 'admin' if p.user.is_superuser else
                 'gestionnaire' if p.user.is_staff else
@@ -932,4 +932,58 @@ def list_employees_for_dm(request):
             'position_name': position_name,
             'position_service': position_service,
         })
+
+        # ==========================================
+# 16. SALLES ACCESSIBLES SELON LE POSTE
+# ==========================================
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def my_rooms(request):
+    """Retourne les salles de chat accessibles selon le poste de l'employé"""
+    user = request.user
+    try:
+        profile = user.profile
+    except Profile.DoesNotExist:
+        return Response({'rooms': []})
+
+    position_name = profile.position.name if profile.position else None
+    position_service = profile.position.service if profile.position else None
+
+    # Salles de base pour tous les employés
+    rooms = [{'id': 'general', 'label': '💬 Général', 'desc': 'Discussion générale'}]
+
+    # Salles selon le service/poste
+    service_rooms = {
+        'Direction': [{'id': 'direction', 'label': '👔 Direction', 'desc': 'Canal direction'}],
+        'Finances': [{'id': 'finances', 'label': '💰 Finances', 'desc': 'Équipe comptable'}],
+        'Restauration': [{'id': 'restaurant', 'label': '🍽️ Me_Restaurant', 'desc': 'Équipe restaurant'}],
+        'Boutique': [{'id': 'shop', 'label': '🛒 Me_Shop', 'desc': 'Support boutique'}],
+        'Généalogie': [{'id': 'genealogie', 'label': '🧬 Généalogie', 'desc': 'Équipe généalogie'}],
+        'Moscou': [{'id': 'russie', 'label': '🇷🇺 Russie', 'desc': 'Succursale Moscou'}],
+        'Logistique': [{'id': 'import_export', 'label': '🚢 Import/Export', 'desc': 'Logistique'}],
+        'Formation': [{'id': 'langues', 'label': '📚 Langues', 'desc': 'Formation'}],
+        'Voyage': [{'id': 'voyage', 'label': '✈️ Voyage', 'desc': 'Procédures voyage'}],
+    }
+
+    if position_service and position_service in service_rooms:
+        rooms.extend(service_rooms[position_service])
+
+    # Superuser/gestionnaire voit tout
+    if user.is_superuser:
+        for r in service_rooms.values():
+            rooms.extend(r)
+
+    # Dédupliquer
+    seen = set()
+    unique_rooms = []
+    for r in rooms:
+        if r['id'] not in seen:
+            seen.add(r['id'])
+            unique_rooms.append(r)
+
+    return Response({
+        'position_name': position_name,
+        'position_service': position_service,
+        'rooms': unique_rooms,
+    })
     return Response(data)    
