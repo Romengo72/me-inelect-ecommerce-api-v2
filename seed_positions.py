@@ -1,8 +1,10 @@
 # seed_positions.py
-"""Script de seed des postes ME INELECT — à exécuter via python manage.py shell < seed_positions.py"""
 from comptes.models import JobPosition
 
 positions = [
+    ('Agent sans responsabilité', 'Personnel', 0, {
+        'can_access_chat': True,
+    }),
     ('Comptable', 'Finances', 1, {
         'can_view_finances': True, 'can_manage_orders': True,
         'can_view_visitors': True, 'can_access_chat': True,
