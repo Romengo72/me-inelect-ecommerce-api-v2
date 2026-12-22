@@ -432,6 +432,12 @@ def list_clients_by_category(request):
             'user_id': p.user.id,
             'username': p.user.username,
             'email': p.user.email,
+            # ⭐ AJOUT : exposer le rôle pour la modale AdminDashboard
+            'role': (
+                'admin' if p.user.is_superuser else
+                'gestionnaire' if p.user.is_staff else
+                'client'
+            ),
             'category': p.category,
             'category_label': p.get_category_display() if hasattr(p, 'get_category_display') else p.category,
             'can_access_genealogy': p.can_access_genealogy,
@@ -450,6 +456,7 @@ def list_clients_by_category(request):
 def update_client_category(request):
     user_id = request.data.get('user_id')
     category = request.data.get('category')
+    role = request.data.get('role')  # ⭐ NOUVEAU
     try:
         profile = Profile.objects.get(user_id=user_id)
     except Profile.DoesNotExist:
@@ -461,6 +468,33 @@ def update_client_category(request):
     if category in ['simple', 'premium', 'vip', 'legendaire']:
         profile.category = category
 
+    # ⭐ NOUVEAU : gestion du rôle (client / gestionnaire / admin)
+    if role:
+        user = profile.user
+        if role == 'admin':
+            # Seul un superuser peut promouvoir admin
+            if not request.user.is_superuser:
+                return Response(
+                    {'error': 'Seul un superuser peut promouvoir au rôle admin.'},
+                    status=403
+                )
+            user.is_superuser = True
+            user.is_staff = True
+            profile.role = 'admin'
+        elif role == 'gestionnaire':
+            user.is_superuser = False
+            user.is_staff = True
+            profile.role = 'gestionnaire'
+            group, _ = Group.objects.get_or_create(name='Gestionnaires')
+            group.permissions.set(Permission.objects.all())
+            user.groups.add(group)
+        elif role == 'client':
+            user.is_superuser = False
+            user.is_staff = False
+            profile.role = 'client'
+        user.save()
+
+    # --- Permissions granulaires existantes (inchangé) ---
     profile.can_access_genealogy = request.data.get(
         'can_access_genealogy', profile.can_access_genealogy
     )
@@ -481,7 +515,15 @@ def update_client_category(request):
     )
     profile.save()
 
-    return Response({'status': 'ok', 'category': profile.category})
+    return Response({
+        'status': 'ok',
+        'category': profile.category,
+        'role': (
+            'admin' if profile.user.is_superuser else
+            'gestionnaire' if profile.user.is_staff else
+            'client'
+        ),
+    })
 
 
 # ==========================================
