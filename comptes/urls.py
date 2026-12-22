@@ -42,4 +42,5 @@ urlpatterns = [
     # ⭐ NOUVELLES ROUTES
     path('employees-for-dm/', views.list_employees_for_dm, name='list_employees_for_dm'),
     path('my-rooms/', views.my_rooms, name='my_rooms'),
+    path('clients/<int:user_id>/details/', views.client_details, name='client_details'),
 ]

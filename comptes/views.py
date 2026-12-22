@@ -989,4 +989,91 @@ def my_rooms(request):
         'position_service': position_service,
         'rooms': unique_rooms,
     })
-    return Response(data)    
+
+  # ==========================================
+# 17. DÉTAILS COMPLETS D'UN CLIENT
+# ==========================================
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def client_details(request, user_id):
+    """Retourne tous les détails d'un client : profil, commandes, dépenses, activité"""
+    try:
+        user = User.objects.get(id=user_id)
+        profile = user.profile
+    except (User.DoesNotExist, Profile.DoesNotExist):
+        return Response({'error': 'Client introuvable'}, status=404)
+
+    # Commandes restaurant
+    from restaurant.models import RestaurantOrder
+    orders = RestaurantOrder.objects.filter(customer_email=user.email).order_by('-created_at')
+    orders_count = orders.count()
+    orders_delivered = orders.filter(status='delivered').count()
+    orders_total = sum(float(o.total) for o in orders)
+
+    # Revenus associés
+    revenues = Revenue.objects.filter(user=user).order_by('-created_at')
+    total_revenue = sum(float(r.amount) for r in revenues)
+
+    # Derniers inscrits (activité)
+    from django.utils import timezone
+    from datetime import timedelta
+    last_7_days = timezone.now() - timedelta(days=7)
+    recent_activity = orders.filter(created_at__gte=last_7_days).count()
+
+    data = {
+        'user': {
+            'id': user.id,
+            'username': user.username,
+            'email': user.email,
+            'full_name': user.get_full_name() or user.username,
+            'date_joined': user.date_joined,
+            'is_active': user.is_active,
+            'is_staff': user.is_staff,
+            'is_superuser': user.is_superuser,
+        },
+        'profile': {
+            'phone': profile.telephone or '',
+            'address': profile.adresse or '',
+            'city': profile.ville or '',
+            'postal_code': profile.code_postal or '',
+            'category': profile.category,
+            'category_label': profile.get_category_display() if hasattr(profile, 'get_category_display') else profile.category,
+            'can_access_genealogy': profile.can_access_genealogy,
+            'can_access_shop_discount': profile.can_access_shop_discount,
+            'can_access_legend': profile.can_access_legend,
+            'can_access_restaurant_discount': profile.can_access_restaurant_discount,
+            'restaurant_discount_percent': profile.restaurant_discount_percent,
+            'shop_discount_percent': profile.shop_discount_percent,
+            'is_genealogy_subscriber': profile.is_genealogy_subscriber,
+            'genealogy_payment_date': profile.genealogy_payment_date,
+        },
+        'stats': {
+            'orders_count': orders_count,
+            'orders_delivered': orders_delivered,
+            'orders_total_spent': str(orders_total),
+            'revenue_total': str(total_revenue),
+            'recent_activity_7d': recent_activity,
+        },
+        'recent_orders': [
+            {
+                'order_number': o.order_number,
+                'total': str(o.total),
+                'status': o.status,
+                'status_display': o.get_status_display(),
+                'created_at': o.created_at,
+                'items_count': o.items.count(),
+            }
+            for o in orders[:10]
+        ],
+        'recent_revenues': [
+            {
+                'source': r.source,
+                'source_label': r.get_source_display(),
+                'amount': str(r.amount),
+                'description': r.description,
+                'created_at': r.created_at,
+            }
+            for r in revenues[:10]
+        ],
+    }
+    return Response(data) 
