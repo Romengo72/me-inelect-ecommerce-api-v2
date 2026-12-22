@@ -368,14 +368,19 @@ def financial_dashboard(request):
         status='delivered'
     ).aggregate(total=Sum('total'))['total'] or 0
 
+    # ⭐ FIX : exclure les employés des compteurs de CLIENTS
     category_stats = []
     for cat_code, cat_label in [('simple', 'Simple'), ('premium', 'Premium'),
                                  ('vip', 'VIP'), ('legendaire', 'Légendaire')]:
-        count = Profile.objects.filter(category=cat_code).count()
+        count = Profile.objects.filter(
+            category=cat_code,
+            is_employee=False  # ⭐ AJOUT
+        ).count()
         category_stats.append({'category': cat_code, 'label': cat_label, 'count': count})
 
     paid_subscribers = Profile.objects.filter(
-        category__in=['premium', 'vip', 'legendaire']
+        category__in=['premium', 'vip', 'legendaire'],
+        is_employee=False  # ⭐ AJOUT
     ).count()
 
     recent_revenues = list(
