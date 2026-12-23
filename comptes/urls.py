@@ -2,6 +2,7 @@
 from django.urls import path
 from django.contrib.auth import views as auth_views
 from . import views
+from . import views as comptes_views
 
 app_name = 'comptes'
 
@@ -43,4 +44,5 @@ urlpatterns = [
     path('employees-for-dm/', views.list_employees_for_dm, name='list_employees_for_dm'),
     path('my-rooms/', views.my_rooms, name='my_rooms'),
     path('clients/<int:user_id>/details/', views.client_details, name='client_details'),
+    path('audit-logs/', comptes_views.list_audit_logs, name='list_audit_logs'),
 ]

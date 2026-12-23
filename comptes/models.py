@@ -312,3 +312,41 @@ class Revenue(models.Model):
 
     def __str__(self):
         return f"[{self.get_source_display()}] {self.amount} XAF — {self.description[:50]}"
+
+class AuditLog(models.Model):
+    """Journal des actions sensibles (audit trail)."""
+    ACTIONS = [
+        ('role_change', 'Changement de rôle'),
+        ('category_change', 'Changement de catégorie'),
+        ('permission_change', 'Changement de permission'),
+        ('employee_create', 'Création employé'),
+        ('employee_delete', 'Désactivation employé'),
+        ('client_update', 'Mise à jour client'),
+    ]
+
+    actor = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True,
+        related_name='audit_logs', help_text="Qui a fait l'action"
+    )
+    target = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True,
+        related_name='audit_targets', help_text="Sur qui"
+    )
+    action = models.CharField(max_length=50, choices=ACTIONS)
+    field = models.CharField(max_length=100, blank=True)
+    old_value = models.TextField(blank=True)
+    new_value = models.TextField(blank=True)
+    extra = models.JSONField(default=dict, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['-created_at']),
+            models.Index(fields=['action', '-created_at']),
+            models.Index(fields=['target', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.action} par {self.actor} sur {self.target} @ {self.created_at}"        

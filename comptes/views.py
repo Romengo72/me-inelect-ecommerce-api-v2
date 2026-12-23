@@ -1123,4 +1123,26 @@ def client_details(request, user_id):
             for r in revenues[:10]
         ],
     }
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def list_audit_logs(request):
+    """Liste les 200 dernieres entrees d'audit (superuser uniquement)."""
+    if not request.user.is_superuser:
+        return Response({'error': 'Superuser requis'}, status=403)
+    from .models import AuditLog
+    qs = AuditLog.objects.select_related('actor', 'target').order_by('-created_at')[:200]
+    return Response([{
+        'id': a.id,
+        'actor': a.actor.username if a.actor else '-',
+        'target': a.target.username if a.target else '-',
+        'action': a.action,
+        'action_label': a.get_action_display(),
+        'field': a.field,
+        'old_value': a.old_value,
+        'new_value': a.new_value,
+        'ip_address': a.ip_address,
+        'created_at': a.created_at,
+    } for a in qs])
+    
     return Response(data) 
