@@ -1,0 +1,366 @@
+# genealogy/views.py
+import json
+import requests
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.utils import timezone
+
+from rest_framework import viewsets, status
+from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.response import Response
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+
+from .models import FamilyMember, recalculate_generations
+from .serializers import FamilyMemberSerializer
+
+
+def user_has_genealogy_access(user):
+    if user.is_superuser:
+        return True
+    try:
+        profile = user.profile
+    except Exception:
+        return False
+    return bool(profile.is_genealogy_subscriber or profile.can_access_genealogy)
+
+
+def user_has_paid_genealogy(user):
+    try:
+        profile = user.profile
+    except Exception:
+        return False
+    return bool(profile.is_genealogy_subscriber)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def genealogy_access(request):
+    profile = getattr(request.user, 'profile', None)
+    return Response({
+        'has_access': user_has_genealogy_access(request.user),
+        'paid': user_has_paid_genealogy(request.user),
+        'payment_date': getattr(profile, 'genealogy_payment_date', None) if profile else None,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def genealogy_tree(request):
+    if not user_has_genealogy_access(request.user):
+        return Response(
+            {'error': "Accès refusé. Payez 100 FCFA pour accéder à la généalogie."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    members = list(
+        FamilyMember.objects.filter(owner=request.user)
+        .prefetch_related('parents', 'spouses', 'children')
+    )
+    serializer = FamilyMemberSerializer(members, many=True, context={'request': request})
+
+    roots = [m for m in members if not m.parents.exists()]
+    if roots:
+        roots.sort(key=lambda m: m.children.count(), reverse=True)
+        root_id = roots[0].id
+    elif members:
+        root_id = members[0].id
+    else:
+        root_id = None
+
+    return Response({'members': serializer.data, 'root_id': root_id})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def genealogy_stats(request):
+    if not user_has_genealogy_access(request.user):
+        return Response({'error': "Accès refusé."}, status=status.HTTP_403_FORBIDDEN)
+
+    qs = FamilyMember.objects.filter(owner=request.user)
+    total = qs.count()
+    generations = qs.values('generation').distinct().count() if total else 0
+
+    return Response({
+        'total_members': total,
+        'generations': generations,
+        'living_members': qs.filter(is_living=True).count(),
+        'males': qs.filter(gender='M').count(),
+        'females': qs.filter(gender='F').count(),
+        'photos_count': qs.exclude(photo='').exclude(photo__isnull=True).count(),
+    })
+
+
+class FamilyMemberViewSet(viewsets.ModelViewSet):
+    serializer_class = FamilyMemberSerializer
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not user_has_genealogy_access(request.user):
+            raise PermissionDenied(
+                "Accès refusé. Payez 100 FCFA pour accéder à la généalogie."
+            )
+
+    def get_queryset(self):
+        return FamilyMember.objects.filter(owner=self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+    def perform_destroy(self, instance):
+        owner = instance.owner
+        instance.delete()
+        recalculate_generations(owner)
+
+    @action(detail=True, methods=['post'], url_path='photo',
+            parser_classes=[MultiPartParser, FormParser])
+    def upload_photo(self, request, pk=None):
+        member = self.get_object()
+        file = request.FILES.get('photo')
+        if not file:
+            return Response(
+                {'error': "Aucune photo. Envoyez 'photo' en multipart/form-data."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if file.size > 5 * 1024 * 1024:
+            return Response(
+                {'error': "La photo dépasse 5 MB."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        member.photo = file
+        member.save(update_fields=['photo'])
+        return Response(
+            FamilyMemberSerializer(member, context={'request': request}).data
+        )
+
+    @action(detail=True, methods=['post'], url_path='biometric/enroll',
+            parser_classes=[MultiPartParser, FormParser])
+    def enroll_biometric(self, request, pk=None):
+        member = self.get_object()
+        face_file = request.FILES.get('face')
+        if not face_file:
+            return Response(
+                {'error': "Aucune image. Envoyez 'face' en multipart/form-data."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            import face_recognition
+        except ImportError:
+            return Response(
+                {'error': "Reconnaissance faciale non installée sur le serveur."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        try:
+            img = face_recognition.load_image_file(face_file)
+            encodings = face_recognition.face_encodings(img)
+        except Exception as exc:
+            return Response(
+                {'error': f"Erreur d'analyse de l'image : {exc}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not encodings:
+            return Response(
+                {'error': "Aucun visage détecté. Cadrez le visage, éclairez correctement."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        encryption_key = getattr(settings, 'BIOMETRIC_ENCRYPTION_KEY', '')
+        if not encryption_key:
+            return Response(
+                {'error': "BIOMETRIC_ENCRYPTION_KEY non configurée côté serveur."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        try:
+            from cryptography.fernet import Fernet
+            fernet = Fernet(encryption_key.encode())
+            encrypted = fernet.encrypt(json.dumps(encodings[0].tolist()).encode()).decode()
+        except Exception as exc:
+            return Response(
+                {'error': f"Erreur de chiffrement : {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        member.biometric_embedding = encrypted
+        member.biometric_enrolled = True
+        member.save(update_fields=['biometric_embedding', 'biometric_enrolled'])
+
+        return Response(
+            FamilyMemberSerializer(member, context={'request': request}).data
+        )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def init_genealogy_payment(request):
+    user = request.user
+    profile = getattr(user, 'profile', None)
+
+    if user_has_paid_genealogy(user):
+        return Response(
+            {'error': "Vous avez déjà accès à la généalogie."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    api_key = getattr(settings, 'CINETPAY_API_KEY', '')
+    site_id = getattr(settings, 'CINETPAY_SITE_ID', '')
+    api_url = getattr(
+        settings, 'CINETPAY_API_URL',
+        'https://api-checkout.cinetpay.com/v2/payment',
+    )
+
+    if not api_key or not site_id:
+        return Response(
+            {'error': "CinetPay non configuré (CINETPAY_API_KEY / CINETPAY_SITE_ID)."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    transaction_id = f"GENEALOGY-{user.id}-{int(timezone.now().timestamp())}"
+    frontend_url = getattr(settings, 'FRONTEND_URL', 'https://www.me-inelect-online.cm')
+    notify_url = request.build_absolute_uri('/api/payments/notify-genealogy/')
+
+    payload = {
+        'apikey': api_key,
+        'site_id': site_id,
+        'transaction_id': transaction_id,
+        'amount': 100,
+        'currency': 'XAF',
+        'description': 'Accès Généalogie ME INELECT',
+        'return_url': f"{frontend_url}/genealogie?paid=1",
+        'notify_url': notify_url,
+        'customer_name': user.username,
+        'customer_email': user.email,
+        'customer_phone_number': (
+            profile.telephone if profile and profile.telephone else '+237658138176'
+        ),
+        'customer_address': (
+            profile.adresse if profile and profile.adresse else 'Yaoundé'
+        ),
+        'customer_city': (
+            profile.ville if profile and profile.ville else 'Yaoundé'
+        ),
+        'customer_country': 'CM',
+        'customer_state': 'CM',
+        'customer_zip_code': (
+            profile.code_postal if profile and profile.code_postal else '00000'
+        ),
+        'channels': 'ALL',
+        'lang': 'fr',
+    }
+
+    try:
+        response = requests.post(api_url, json=payload, timeout=30)
+        response.raise_for_status()
+        data = response.json()
+    except requests.RequestException as exc:
+        return Response(
+            {'error': f"Erreur de communication avec CinetPay : {exc}"},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    if str(data.get('code')) != '201':
+        return Response(
+            {
+                'error': data.get('message', "Échec de l'initialisation CinetPay."),
+                'details': data,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    payment_data = data.get('data', {})
+    return Response({
+        'payment_url': payment_data.get('payment_url'),
+        'payment_token': payment_data.get('payment_token'),
+        'transaction_id': transaction_id,
+    })
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def cinetpay_notify_genealogy(request):
+    transaction_id = (
+        request.data.get('cpm_trans_id')
+        or request.data.get('transaction_id')
+    )
+
+    if not transaction_id:
+        return Response(
+            {'error': "transaction_id manquant."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if not str(transaction_id).startswith('GENEALOGY-'):
+        return Response({'ok': True, 'skipped': True})
+
+    api_key = getattr(settings, 'CINETPAY_API_KEY', '')
+    site_id = getattr(settings, 'CINETPAY_SITE_ID', '')
+    if not api_key or not site_id:
+        return Response(
+            {'error': "CinetPay non configuré."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    try:
+        check = requests.post(
+            'https://api-checkout.cinetpay.com/v2/payment/check',
+            json={
+                'apikey': api_key,
+                'site_id': site_id,
+                'transaction_id': transaction_id,
+            },
+            timeout=30,
+        )
+        check.raise_for_status()
+        check_data = check.json()
+    except requests.RequestException as exc:
+        return Response(
+            {'error': f"Vérification CinetPay échouée : {exc}"},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    payment_status = check_data.get('data', {}).get('status')
+    if payment_status not in ('ACCEPTED', 'SUCCESS', '00'):
+        return Response({
+            'ok': False,
+            'status': payment_status,
+            'message': 'Paiement non confirmé.',
+        })
+
+    try:
+        user_id = int(str(transaction_id).split('-')[1])
+    except (IndexError, ValueError):
+        return Response(
+            {'error': "transaction_id malformé."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        user = User.objects.get(id=user_id)
+        profile = user.profile
+    except (User.DoesNotExist, Exception):
+        return Response(
+            {'error': "Utilisateur ou profil introuvable."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    if not profile.is_genealogy_subscriber:
+        profile.is_genealogy_subscriber = True
+        profile.can_access_genealogy = True
+        profile.genealogy_payment_date = timezone.now()
+        profile.save(update_fields=[
+            'is_genealogy_subscriber',
+            'can_access_genealogy',
+            'genealogy_payment_date',
+        ])
+
+    return Response({
+        'ok': True,
+        'message': f"Accès généalogie activé pour {user.username}.",
+    })

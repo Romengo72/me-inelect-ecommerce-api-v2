@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     'comptes',
     'paiements',
     'restaurant',   # ⭐ DOIT ÊTRE PRÉSENT
+    'genealogy',
     # Packages tiers
     'rest_framework',
     'rest_framework.authtoken',
@@ -400,3 +401,11 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
 SILENCED_SYSTEM_CHECKS = ['urls.W005']
+
+# ══════════════════════════════════════════════════════════════
+# BIOMÉTRIE — Clé de chiffrement Fernet (Me_Généalogie)
+# ══════════════════════════════════════════════════════════════
+# Générer avec :
+#   python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
+# En production : définir BIOMETRIC_ENCRYPTION_KEY dans Render.
+BIOMETRIC_ENCRYPTION_KEY = os.getenv('BIOMETRIC_ENCRYPTION_KEY', '')

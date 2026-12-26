@@ -1,0 +1,8 @@
+# genealogy/apps.py
+from django.apps import AppConfig
+
+
+class GenealogyConfig(AppConfig):
+    default_auto_field = 'django.db.models.BigAutoField'
+    name = 'genealogy'
+    verbose_name = 'Me_Généalogie'

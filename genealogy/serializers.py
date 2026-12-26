@@ -1,0 +1,100 @@
+# genealogy/serializers.py
+from rest_framework import serializers
+from .models import FamilyMember, recalculate_generations
+
+
+class FamilyMemberSerializer(serializers.ModelSerializer):
+    parent_ids = serializers.PrimaryKeyRelatedField(
+        source='parents',
+        queryset=FamilyMember.objects.all(),
+        many=True,
+        required=False,
+    )
+    spouse_ids = serializers.PrimaryKeyRelatedField(
+        source='spouses',
+        queryset=FamilyMember.objects.all(),
+        many=True,
+        required=False,
+    )
+
+    children_ids = serializers.SerializerMethodField(read_only=True)
+    photo = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = FamilyMember
+        fields = (
+            'id', 'first_name', 'last_name', 'maiden_name', 'gender',
+            'birth_date', 'death_date', 'birth_place', 'death_place',
+            'photo', 'biography', 'is_living',
+            'generation',
+            'parent_ids', 'spouse_ids', 'children_ids',
+            'biometric_enrolled',
+            'created_at', 'updated_at',
+        )
+        read_only_fields = (
+            'id', 'generation', 'children_ids', 'biometric_enrolled',
+            'photo', 'created_at', 'updated_at',
+        )
+
+    def get_children_ids(self, obj):
+        return list(obj.children.values_list('id', flat=True))
+
+    def get_photo(self, obj):
+        if not obj.photo:
+            return None
+        request = self.context.get('request')
+        if request:
+            return request.build_absolute_uri(obj.photo.url)
+        return obj.photo.url
+
+    def validate(self, data):
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return data
+        owner_id = request.user.id
+
+        for field_name in ('parents', 'spouses'):
+            related = data.get(field_name, [])
+            for member in related:
+                if member.owner_id != owner_id:
+                    raise serializers.ValidationError({
+                        field_name: "Ce membre n'appartient pas à votre arbre."
+                    })
+                if self.instance and member.id == self.instance.id:
+                    raise serializers.ValidationError({
+                        field_name: "Un membre ne peut pas être son propre parent ou conjoint."
+                    })
+        return data
+
+    def create(self, validated_data):
+        parents = validated_data.pop('parents', [])
+        spouses = validated_data.pop('spouses', [])
+        member = FamilyMember.objects.create(**validated_data)
+
+        if parents:
+            member.parents.set(parents)
+        if spouses:
+            member.spouses.set(spouses)
+
+        recalculate_generations(member.owner)
+
+        member.refresh_from_db()
+        return member
+
+    def update(self, instance, validated_data):
+        parents = validated_data.pop('parents', None)
+        spouses = validated_data.pop('spouses', None)
+
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+
+        if parents is not None:
+            instance.parents.set(parents)
+        if spouses is not None:
+            instance.spouses.set(spouses)
+
+        recalculate_generations(instance.owner)
+
+        instance.refresh_from_db()
+        return instance
