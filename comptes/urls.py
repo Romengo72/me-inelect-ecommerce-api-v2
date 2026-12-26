@@ -45,4 +45,6 @@ urlpatterns = [
     path('my-rooms/', views.my_rooms, name='my_rooms'),
     path('clients/<int:user_id>/details/', views.client_details, name='client_details'),
     path('audit-logs/', comptes_views.list_audit_logs, name='list_audit_logs'),
+    path('employees/<int:user_id>/update/', views.update_employee, name='update_employee'),
+    path('employees/<int:user_id>/toggle-active/', views.toggle_employee_active, name='toggle_employee_active'),
 ]

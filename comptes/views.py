@@ -1144,5 +1144,129 @@ def list_audit_logs(request):
         'ip_address': a.ip_address,
         'created_at': a.created_at,
     } for a in qs])
+
+# ==========================================
+# 18. MODIFIER UN EMPLOYÉ
+# ==========================================
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def update_employee(request, user_id):
+    """Met à jour les informations d'un employé."""
+    try:
+        user = User.objects.get(id=user_id)
+        profile = user.profile
+    except (User.DoesNotExist, Profile.DoesNotExist):
+        return Response({'error': 'Employé introuvable'}, status=404)
+
+    if not profile.is_employee:
+        return Response({'error': "Cet utilisateur n'est pas un employé"}, status=400)
+
+    data = request.data
+
+    # ⭐ Username (validation unicité)
+    if 'username' in data:
+        new_username = (data['username'] or '').strip()
+        if not new_username:
+            return Response({'error': "Username ne peut pas être vide"}, status=400)
+        if new_username != user.username and User.objects.filter(username=new_username).exists():
+            return Response({'error': 'Username déjà utilisé'}, status=400)
+        user.username = new_username
+
+    # ⭐ Email
+    if 'email' in data:
+        new_email = (data['email'] or '').strip()
+        if not new_email:
+            return Response({'error': "Email ne peut pas être vide"}, status=400)
+        if new_email != user.email and User.objects.filter(email=new_email).exists():
+            return Response({'error': 'Email déjà utilisé'}, status=400)
+        user.email = new_email
+
+    if 'full_name' in data:
+        user.first_name = (data['full_name'] or '').strip()
+
+    # ⭐ Rôle
+    role = data.get('role')
+    if role is not None:
+        if role not in ('admin', 'gestionnaire', 'agent'):
+            return Response({'error': f"Rôle invalide : '{role}'"}, status=400)
+        if role == 'admin' and not request.user.is_superuser:
+            return Response({'error': 'Seul un superuser peut promouvoir admin'}, status=403)
+        if role == 'admin':
+            user.is_superuser = True; user.is_staff = True; profile.role = 'admin'
+        elif role == 'gestionnaire':
+            user.is_superuser = False; user.is_staff = True; profile.role = 'gestionnaire'
+            group, _ = Group.objects.get_or_create(name='Gestionnaires')
+            user.groups.add(group)
+        else:
+            user.is_superuser = False; user.is_staff = False; profile.role = 'agent'
+            try:
+                group = Group.objects.get(name='Gestionnaires')
+                user.groups.remove(group)
+            except Group.DoesNotExist:
+                pass
+
+    user.save()
+
+    # ⭐ Profil
+    if 'phone' in data:
+        profile.telephone = (data['phone'] or '').strip()
+    if 'position_id' in data:
+        try:
+            if data['position_id']:
+                profile.position = JobPosition.objects.get(id=data['position_id'], is_active=True)
+            else:
+                profile.position = None
+        except JobPosition.DoesNotExist:
+            pass
+    profile.save()
+
+    # ⭐ Permissions
+    if 'permissions' in data and isinstance(data['permissions'], dict):
+        perm_obj, _ = EmployeePermission.objects.get_or_create(user=user)
+        allowed = ['can_view_finances', 'can_manage_orders', 'can_manage_clients',
+                   'can_manage_messages', 'can_manage_news', 'can_manage_ads',
+                   'can_manage_ticker', 'can_manage_employees', 'can_access_chat',
+                   'can_view_visitors']
+        for key, val in data['permissions'].items():
+            if key in allowed:
+                setattr(perm_obj, key, bool(val))
+        perm_obj.save()
+
+    return Response({
+        'status': 'ok',
+        'user_id': user.id,
+        'username': user.username,
+        'email': user.email,
+        'message': f'{user.username} mis à jour',
+    })
+
+
+# ==========================================
+# 19. SUSPENDRE / RÉACTIVER UN EMPLOYÉ
+# ==========================================
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def toggle_employee_active(request, user_id):
+    """Suspend ou réactive un employé (réversible)."""
+    try:
+        user = User.objects.get(id=user_id)
+        profile = user.profile
+    except (User.DoesNotExist, Profile.DoesNotExist):
+        return Response({'error': 'Employé introuvable'}, status=404)
+
+    if not profile.is_employee:
+        return Response({'error': "Cet utilisateur n'est pas un employé"}, status=400)
+
+    if user.is_superuser:
+        return Response({'error': 'Impossible de suspendre un superuser'}, status=400)
+
+    user.is_active = not user.is_active
+    user.save()
+
+    return Response({
+        'status': 'ok',
+        'is_active': user.is_active,
+        'message': f"{user.username} {'réactivé' if user.is_active else 'suspendu'}",
+    })
     
     return Response(data) 
