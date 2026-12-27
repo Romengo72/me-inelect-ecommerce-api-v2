@@ -125,7 +125,7 @@ class FamilyMember(models.Model):
     birth_place = models.CharField('Lieu de naissance', max_length=200, blank=True, null=True)
     death_place = models.CharField('Lieu de décès', max_length=200, blank=True, null=True)
 
-    photo = models.ImageField('Photo', upload_to='genealogy/photos/', null=True, blank=True)
+    photo = models.URLField('Photo (URL)', max_length=500, blank=True, null=True)
     biography = models.TextField('Biographie', blank=True, null=True)
 
     is_living = models.BooleanField('Vivant(e)', default=True)

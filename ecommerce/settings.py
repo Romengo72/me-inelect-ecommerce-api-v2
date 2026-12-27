@@ -409,3 +409,15 @@ SILENCED_SYSTEM_CHECKS = ['urls.W005']
 #   python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"
 # En production : définir BIOMETRIC_ENCRYPTION_KEY dans Render.
 BIOMETRIC_ENCRYPTION_KEY = os.getenv('BIOMETRIC_ENCRYPTION_KEY', '')
+
+# ══════════════════════════════════════════════════════════════
+# CLOUDINARY — Persistance photos généalogie
+# ══════════════════════════════════════════════════════════════
+import cloudinary
+
+cloudinary.config(
+    cloud_name=os.getenv('CLOUDINARY_CLOUD_NAME', ''),
+    api_key=os.getenv('CLOUDINARY_API_KEY', ''),
+    api_secret=os.getenv('CLOUDINARY_API_SECRET', ''),
+    secure=True,
+)

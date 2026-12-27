@@ -1,15 +1,14 @@
 # genealogy/serializers.py
 from rest_framework import serializers
-from django.contrib.auth.models import User
 from .models import (
-    FamilyMember, Family, FamilyMembership, FamilyInvite,
-    recalculate_generations, get_or_create_personal_family,
+    FamilyMember,
+    Family,
+    FamilyMembership,
+    FamilyInvite,
+    recalculate_generations,
+    get_or_create_personal_family,
 )
 
-
-# ══════════════════════════════════════════════════════════════
-# FAMILY / MEMBERSHIP / INVITE SERIALIZERS
-# ══════════════════════════════════════════════════════════════
 
 class FamilyMembershipSerializer(serializers.ModelSerializer):
     user_id = serializers.IntegerField(source='user.id', read_only=True)
@@ -58,10 +57,6 @@ class FamilyInviteSerializer(serializers.ModelSerializer):
         read_only_fields = ('id', 'token', 'created_at', 'accepted')
 
 
-# ══════════════════════════════════════════════════════════════
-# FAMILY MEMBER SERIALIZER (v2)
-# ══════════════════════════════════════════════════════════════
-
 class FamilyMemberSerializer(serializers.ModelSerializer):
     parent_ids = serializers.PrimaryKeyRelatedField(
         source='parents',
@@ -102,17 +97,22 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
     def get_photo(self, obj):
         if not obj.photo:
             return None
+        s = str(obj.photo)
+        if s.startswith('http://') or s.startswith('https://'):
+            return s
         request = self.context.get('request')
         if request:
-            return request.build_absolute_uri(obj.photo.url)
-        return obj.photo.url
+            from django.conf import settings
+            return request.build_absolute_uri(
+                settings.MEDIA_URL.rstrip('/') + '/' + s.lstrip('/')
+            )
+        return s
 
     def validate(self, data):
         request = self.context.get('request')
         if not request or not request.user.is_authenticated:
             return data
         owner_id = request.user.id
-
         for field_name in ('parents', 'spouses'):
             related = data.get(field_name, [])
             for member in related:
@@ -131,41 +131,31 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
         spouses = validated_data.pop('spouses', [])
         family = self.context.get('family')
         request = self.context.get('request')
-
-        # Fallback : si pas de famille fournie, créer/récupérer la famille personnelle
         if not family and request and request.user.is_authenticated:
             family = get_or_create_personal_family(request.user)
         if family:
             validated_data['family'] = family
-
         member = FamilyMember.objects.create(**validated_data)
-
         if parents:
             member.parents.set(parents)
         if spouses:
             member.spouses.set(spouses)
-
         if member.family:
             recalculate_generations(member.family)
-
         member.refresh_from_db()
         return member
 
     def update(self, instance, validated_data):
         parents = validated_data.pop('parents', None)
         spouses = validated_data.pop('spouses', None)
-
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
-
         if parents is not None:
             instance.parents.set(parents)
         if spouses is not None:
             instance.spouses.set(spouses)
-
         if instance.family:
             recalculate_generations(instance.family)
-
         instance.refresh_from_db()
         return instance

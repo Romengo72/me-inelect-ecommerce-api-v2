@@ -117,13 +117,16 @@ class FamilyMemberViewSet(viewsets.ModelViewSet):
         recalculate_generations(owner)
 
     @action(detail=True, methods=['post'], url_path='photo',
-            parser_classes=[MultiPartParser, FormParser])
+        parser_classes=[MultiPartParser, FormParser])
+
     def upload_photo(self, request, pk=None):
+        import cloudinary.uploader
         member = self.get_object()
         file = request.FILES.get('photo')
         if not file:
             return Response(
                 {'error': "Aucune photo. Envoyez 'photo' en multipart/form-data."},
+                
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if file.size > 5 * 1024 * 1024:
@@ -131,8 +134,25 @@ class FamilyMemberViewSet(viewsets.ModelViewSet):
                 {'error': "La photo dépasse 5 MB."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        member.photo = file
+
+        try:
+            result = cloudinary.uploader.upload(
+                file,
+                folder='me-inelect/genealogy/photos',
+                transformation=[
+                    {'width': 400, 'height': 400, 'crop': 'fill', 'gravity': 'face'},
+                ],
+                quality='auto',
+            )
+        except Exception as exc:
+            return Response(
+                {'error': f"Upload Cloudinary échoué : {exc}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        member.photo = result['secure_url']
         member.save(update_fields=['photo'])
+
         return Response(
             FamilyMemberSerializer(member, context={'request': request}).data
         )
