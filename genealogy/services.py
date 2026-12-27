@@ -98,7 +98,7 @@ def classify_relationship(path):
 
 def find_common_ancestor(family, a_id, b_id):
     members = {m.id: m for m in family.family_members.prefetch_related('parents')}
-
+    
     def ancestors(mid):
         # ⭐ self inclus à distance 0 (fix bug common_ancestor null)
         res = {mid: 0}
