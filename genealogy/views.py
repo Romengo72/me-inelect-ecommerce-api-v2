@@ -364,3 +364,284 @@ def cinetpay_notify_genealogy(request):
         'ok': True,
         'message': f"Accès généalogie activé pour {user.username}.",
     })
+# genealogy/views.py — AJOUTER à la fin du fichier existant
+
+# ════════════════════════════════════════════════════════════════
+# FAMILY-BASED ENDPOINTS (v2) — partage + recherche + relations
+# ════════════════════════════════════════════════════════════════
+
+from .models import Family, FamilyMembership, FamilyInvite, get_or_create_personal_family
+from .serializers import FamilySerializer, FamilyMembershipSerializer, FamilyInviteSerializer
+from .services import find_relationship, search_family
+
+
+def _get_family_access(user, family_id, min_role='viewer'):
+    """
+    Retourne la Family si l'user a au moins `min_role`, sinon None.
+    Ordre hiérarchique : viewer < editor < owner.
+    """
+    try:
+        membership = FamilyMembership.objects.select_related('family').get(
+            family_id=family_id, user=user,
+        )
+    except FamilyMembership.DoesNotExist:
+        return None, None
+
+    order = {'viewer': 0, 'editor': 1, 'owner': 2}
+    if order.get(membership.role, 0) < order.get(min_role, 0):
+        return None, None
+    return membership.family, membership
+
+
+# ─── Liste / création de familles ───────────────────────────
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def families_list_create(request):
+    """
+    GET  /api/genealogy/families/  → mes familles
+    POST /api/genealogy/families/  → créer une famille {name, description}
+    """
+    if request.method == 'GET':
+        memberships = FamilyMembership.objects.filter(user=request.user).select_related('family')
+        families = [m.family for m in memberships]
+        serializer = FamilySerializer(families, many=True, context={'request': request})
+        return Response(serializer.data)
+
+    # POST
+    name = (request.data.get('name') or '').strip()
+    if not name:
+        return Response({'error': "Le nom est requis."}, status=400)
+
+    family = Family.objects.create(
+        name=name,
+        description=request.data.get('description', ''),
+        created_by=request.user,
+    )
+    FamilyMembership.objects.create(family=family, user=request.user, role='owner')
+    return Response(
+        FamilySerializer(family, context={'request': request}).data,
+        status=201,
+    )
+
+
+@api_view(['GET', 'PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def family_detail(request, family_id):
+    """
+    GET    → détail
+    PATCH  → modifier (owner/editor)
+    DELETE → supprimer (owner only)
+    """
+    family, membership = _get_family_access(request.user, family_id, 'viewer')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+
+    if request.method == 'GET':
+        return Response(FamilySerializer(family, context={'request': request}).data)
+
+    if request.method == 'PATCH':
+        if membership.role not in ('owner', 'editor'):
+            return Response({'error': "Permissions insuffisantes."}, status=403)
+        if 'name' in request.data:
+            family.name = request.data['name']
+        if 'description' in request.data:
+            family.description = request.data['description']
+        family.save()
+        return Response(FamilySerializer(family, context={'request': request}).data)
+
+    # DELETE
+    if membership.role != 'owner':
+        return Response({'error': "Seul le propriétaire peut supprimer."}, status=403)
+    family.delete()
+    return Response({'status': 'ok'})
+
+
+# ─── Membres (users) de la famille ──────────────────────────
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def family_users_list(request, family_id):
+    """Liste les users qui ont accès à la famille."""
+    family, _ = _get_family_access(request.user, family_id, 'viewer')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+    ms = family.memberships.select_related('user').order_by('role', 'joined_at')
+    return Response(FamilyMembershipSerializer(ms, many=True).data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def family_invite_user(request, family_id):
+    """
+    POST /api/genealogy/families/:id/invite/
+    Body: {"email": "bob@test.cm", "role": "editor"}
+    """
+    family, membership = _get_family_access(request.user, family_id, 'owner')
+    if not family:
+        return Response({'error': "Seul le propriétaire peut inviter."}, status=403)
+
+    email = (request.data.get('email') or '').strip().lower()
+    role = request.data.get('role', 'editor')
+    if role not in ('owner', 'editor', 'viewer'):
+        return Response({'error': "Rôle invalide."}, status=400)
+    if not email:
+        return Response({'error': "Email requis."}, status=400)
+
+    # User existe ?
+    try:
+        invited_user = User.objects.get(email__iexact=email)
+    except User.DoesNotExist:
+        # Créer un FamilyInvite (sera accepté à l'inscription)
+        inv = FamilyInvite.objects.create(
+            family=family, email=email, role=role, invited_by=request.user,
+        )
+        return Response({
+            'status': 'pending_signup',
+            'message': f"{email} n'a pas de compte. Une invitation a été enregistrée.",
+            'token': str(inv.token),
+        }, status=201)
+
+    # Déjà membre ?
+    if FamilyMembership.objects.filter(family=family, user=invited_user).exists():
+        return Response({'error': "Cet utilisateur est déjà membre."}, status=400)
+
+    FamilyMembership.objects.create(family=family, user=invited_user, role=role)
+    return Response({
+        'status': 'added',
+        'username': invited_user.username,
+        'role': role,
+    }, status=201)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def family_accept_invite(request):
+    """Body: {"token": "uuid"} — accepte une invitation pendante."""
+    token = request.data.get('token')
+    try:
+        inv = FamilyInvite.objects.get(token=token, accepted=False)
+    except FamilyInvite.DoesNotExist:
+        return Response({'error': "Invitation invalide."}, status=404)
+
+    if inv.email.lower() != (request.user.email or '').lower():
+        return Response({'error': "Cette invitation ne vous est pas destinée."}, status=403)
+
+    FamilyMembership.objects.get_or_create(
+        family=inv.family, user=request.user, defaults={'role': inv.role},
+    )
+    inv.accepted = True
+    inv.accepted_by = request.user
+    inv.accepted_at = timezone.now()
+    inv.save()
+    return Response({'status': 'ok', 'family_id': inv.family.id})
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def family_remove_user(request, family_id, user_id):
+    """Propriétaire retire un membre (sauf lui-même)."""
+    family, membership = _get_family_access(request.user, family_id, 'owner')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+    if user_id == request.user.id:
+        return Response({'error': "Vous ne pouvez pas vous retirer."}, status=400)
+    FamilyMembership.objects.filter(family=family, user_id=user_id).delete()
+    return Response({'status': 'ok'})
+
+
+# ─── Tree / Stats / Search / Relationship (family-scoped) ───
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def family_tree(request, family_id):
+    """GET /api/genealogy/families/:id/tree/"""
+    family, _ = _get_family_access(request.user, family_id, 'viewer')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+
+    members = list(family.family_members.prefetch_related('parents', 'spouses', 'children'))
+    serializer = FamilyMemberSerializer(members, many=True, context={'request': request})
+
+    roots = [m for m in members if not m.parents.exists()]
+    root_id = None
+    if roots:
+        roots.sort(key=lambda m: m.children.count(), reverse=True)
+        root_id = roots[0].id
+    elif members:
+        root_id = members[0].id
+
+    return Response({
+        'family': FamilySerializer(family, context={'request': request}).data,
+        'members': serializer.data,
+        'root_id': root_id,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def family_stats(request, family_id):
+    family, _ = _get_family_access(request.user, family_id, 'viewer')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+    qs = family.family_members.all()
+    total = qs.count()
+    return Response({
+        'total_members': total,
+        'generations': qs.values('generation').distinct().count() if total else 0,
+        'living_members': qs.filter(is_living=True).count(),
+        'males': qs.filter(gender='M').count(),
+        'females': qs.filter(gender='F').count(),
+        'photos_count': qs.exclude(photo='').exclude(photo__isnull=True).count(),
+        'users_count': family.memberships.count(),
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def family_search(request, family_id):
+    """GET /api/genealogy/families/:id/search/?q=dupont&gender=F&living=true"""
+    family, _ = _get_family_access(request.user, family_id, 'viewer')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+
+    q = (request.query_params.get('q') or '').strip()
+    filters = {
+        'gender': request.query_params.get('gender'),
+        'living': (
+            True if request.query_params.get('living') == 'true'
+            else False if request.query_params.get('living') == 'false'
+            else None
+        ),
+        'min_gen': request.query_params.get('min_gen'),
+        'max_gen': request.query_params.get('max_gen'),
+    }
+    qs = search_family(family, q, filters)
+    return Response({
+        'query': q,
+        'count': qs.count(),
+        'results': FamilyMemberSerializer(qs, many=True, context={'request': request}).data,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def family_relationship(request, family_id):
+    """
+    GET /api/genealogy/families/:id/relationship/?from=1&to=5
+    Retourne le lien de parenté + chemin + ancêtre commun.
+    """
+    family, _ = _get_family_access(request.user, family_id, 'viewer')
+    if not family:
+        return Response({'error': "Accès refusé."}, status=403)
+
+    from_id = request.query_params.get('from')
+    to_id = request.query_params.get('to')
+    if not from_id or not to_id:
+        return Response({'error': "Paramètres 'from' et 'to' requis."}, status=400)
+
+    try:
+        result = find_relationship(family, int(from_id), int(to_id))
+    except ValueError:
+        return Response({'error': "IDs invalides."}, status=400)
+
+    if not result:
+        return Response({'error': "Membre(s) introuvable(s)."}, status=404)
+    return Response(result)    

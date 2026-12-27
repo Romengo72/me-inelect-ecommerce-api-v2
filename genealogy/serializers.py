@@ -1,4 +1,6 @@
-# genealogy/serializers.py
+# genealogy/serializers.py — imports additionnels
+from django.contrib.auth.models import User
+from .models import Family, FamilyMembership, FamilyInvite
 from rest_framework import serializers
 from .models import FamilyMember, recalculate_generations
 
@@ -23,7 +25,7 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
     class Meta:
         model = FamilyMember
         fields = (
-            'id', 'first_name', 'last_name', 'maiden_name', 'gender',
+            'id', 'family_id', 'first_name', 'last_name', 'maiden_name', 'gender',
             'birth_date', 'death_date', 'birth_place', 'death_place',
             'photo', 'biography', 'is_living',
             'generation',
@@ -69,32 +71,77 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         parents = validated_data.pop('parents', [])
         spouses = validated_data.pop('spouses', [])
-        member = FamilyMember.objects.create(**validated_data)
-
-        if parents:
-            member.parents.set(parents)
-        if spouses:
-            member.spouses.set(spouses)
-
-        recalculate_generations(member.owner)
-
-        member.refresh_from_db()
-        return member
+        # ⭐ family est injecté par la vue (request.family)
+        family = self.context.get('family')
+        if family:
+            validated_data['family'] = family
+    member = FamilyMember.objects.create(**validated_data)
+    if parents:
+        member.parents.set(parents)
+    if spouses:
+        member.spouses.set(spouses)
+    recalculate_generations(member.family)   # ← family au lieu de owner
+    member.refresh_from_db()
+    return member
 
     def update(self, instance, validated_data):
         parents = validated_data.pop('parents', None)
         spouses = validated_data.pop('spouses', None)
-
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
-        instance.save()
+    instance.save()
+    if parents is not None:
+        instance.parents.set(parents)
+    if spouses is not None:
+        instance.spouses.set(spouses)
+    recalculate_generations(instance.family)   # ← family
+    instance.refresh_from_db()
+    return instance
 
-        if parents is not None:
-            instance.parents.set(parents)
-        if spouses is not None:
-            instance.spouses.set(spouses)
+        class FamilyMembershipSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(source='user.id', read_only=True)
+    username = serializers.CharField(source='user.username', read_only=True)
+    email = serializers.EmailField(source='user.email', read_only=True)
+    full_name = serializers.SerializerMethodField()
 
-        recalculate_generations(instance.owner)
+    class Meta:
+        model = FamilyMembership
+        fields = ('id', 'user_id', 'username', 'email', 'full_name', 'role', 'joined_at')
+        read_only_fields = fields
 
-        instance.refresh_from_db()
+    def get_full_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+
+class FamilySerializer(serializers.ModelSerializer):
+    member_count = serializers.SerializerMethodField()
+    my_role = serializers.SerializerMethodField()
+    created_by_username = serializers.CharField(source='created_by.username', read_only=True)
+
+    class Meta:
+        model = Family
+        fields = (
+            'id', 'name', 'slug', 'description',
+            'created_by_username', 'created_at', 'updated_at',
+            'member_count', 'my_role',
+        )
+        read_only_fields = ('id', 'slug', 'created_by_username', 'created_at', 'updated_at')
+
+    def get_member_count(self, obj):
+        return obj.family_members.count()
+
+    def get_my_role(self, obj):
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return None
+        m = obj.memberships.filter(user=request.user).first()
+        return m.role if m else None
+
+
+class FamilyInviteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FamilyInvite
+        fields = ('id', 'email', 'role', 'token', 'created_at', 'accepted')
+        read_only_fields = ('id', 'token', 'created_at', 'accepted')
+
         return instance

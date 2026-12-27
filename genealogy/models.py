@@ -1,17 +1,96 @@
 # genealogy/models.py
 from django.conf import settings
 from django.db import models
+from django.utils.text import slugify
+import uuid
+
+
+class Family(models.Model):
+    """Une famille = un arbre généalogique partagé entre plusieurs users."""
+    name = models.CharField('Nom de la famille', max_length=200)
+    slug = models.SlugField('Slug', unique=True, max_length=250)
+    description = models.TextField('Description', blank=True, null=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='families_created',
+    )
+    created_at = models.DateTimeField('Créée le', auto_now_add=True)
+    updated_at = models.DateTimeField('Modifiée le', auto_now=True)
+
+    class Meta:
+        verbose_name = 'Famille'
+        verbose_name_plural = 'Familles'
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base = slugify(self.name)[:200] or 'famille'
+            slug = base
+            i = 1
+            while Family.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+                slug = f"{base}-{i}"
+                i += 1
+            self.slug = slug
+        super().save(*args, **kwargs)
+
+
+class FamilyMembership(models.Model):
+    """Lien User ↔ Family avec rôle."""
+    ROLE_CHOICES = [
+        ('owner', 'Propriétaire'),
+        ('editor', 'Éditeur'),
+        ('viewer', 'Lecteur'),
+    ]
+    family = models.ForeignKey(
+        Family, on_delete=models.CASCADE, related_name='memberships',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='family_memberships',
+    )
+    role = models.CharField('Rôle', max_length=20, choices=ROLE_CHOICES, default='viewer')
+    joined_at = models.DateTimeField('Rejoint le', auto_now_add=True)
+
+    class Meta:
+        unique_together = ('family', 'user')
+        verbose_name = 'Adhésion famille'
+        verbose_name_plural = 'Adhésions familles'
+
+    def __str__(self):
+        return f"{self.user.username} → {self.family.name} ({self.role})"
+
+
+class FamilyInvite(models.Model):
+    """Invitation en attente pour un email qui n'a pas encore de compte."""
+    family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='invites')
+    email = models.EmailField('Email invité')
+    role = models.CharField(max_length=20, choices=FamilyMembership.ROLE_CHOICES, default='editor')
+    token = models.UUIDField('Token', default=uuid.uuid4, unique=True)
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL, null=True, related_name='invites_sent',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    accepted = models.BooleanField(default=False)
+    accepted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='invites_accepted',
+    )
+    accepted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Invitation famille'
+        verbose_name_plural = 'Invitations familles'
 
 
 class FamilyMember(models.Model):
-    """
-    Un membre de l'arbre généalogique.
-    
-    Chaque membre appartient à UN utilisateur (owner).
-    Les relations parents/conjoints/enfants sont stockées via ManyToMany :
-      - parents  : symétrique=False → A.parents=[B] ⇒ B.children=[A]
-      - spouses  : symétrique=True  → A.spouses=[B] ⇔ B.spouses=[A]
-    """
+    """Un membre de l'arbre (personne physique, pas un user)."""
 
     GENDER_CHOICES = [
         ('M', 'Homme'),
@@ -19,56 +98,45 @@ class FamilyMember(models.Model):
         ('O', 'Autre'),
     ]
 
+    # ⭐ NOUVEAU — La famille de rattachement (null pour members legacy avant migration)
+    family = models.ForeignKey(
+        Family,
+        on_delete=models.CASCADE,
+        related_name='family_members',
+        null=True, blank=True,
+        verbose_name='Famille',
+    )
+
+    # Conservé pour traçabilité (créateur initial)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
-        related_name='family_members',
-        verbose_name='Propriétaire',
+        related_name='family_members_created',
+        verbose_name='Créateur',
     )
 
     first_name = models.CharField('Prénom', max_length=120)
     last_name = models.CharField('Nom', max_length=120)
-    maiden_name = models.CharField(
-        'Nom de jeune fille', max_length=120, blank=True, null=True
-    )
-    gender = models.CharField(
-        'Genre', max_length=1, choices=GENDER_CHOICES, default='M'
-    )
+    maiden_name = models.CharField('Nom de jeune fille', max_length=120, blank=True, null=True)
+    gender = models.CharField('Genre', max_length=1, choices=GENDER_CHOICES, default='M')
 
     birth_date = models.DateField('Date de naissance', null=True, blank=True)
     death_date = models.DateField('Date de décès', null=True, blank=True)
-    birth_place = models.CharField(
-        'Lieu de naissance', max_length=200, blank=True, null=True
-    )
-    death_place = models.CharField(
-        'Lieu de décès', max_length=200, blank=True, null=True
-    )
+    birth_place = models.CharField('Lieu de naissance', max_length=200, blank=True, null=True)
+    death_place = models.CharField('Lieu de décès', max_length=200, blank=True, null=True)
 
-    photo = models.ImageField(
-        'Photo', upload_to='genealogy/photos/', null=True, blank=True
-    )
+    photo = models.ImageField('Photo', upload_to='genealogy/photos/', null=True, blank=True)
     biography = models.TextField('Biographie', blank=True, null=True)
 
     is_living = models.BooleanField('Vivant(e)', default=True)
 
     parents = models.ManyToManyField(
-        'self',
-        symmetrical=False,
-        related_name='children',
-        blank=True,
-        verbose_name='Parents',
+        'self', symmetrical=False, related_name='children', blank=True,
     )
-    spouses = models.ManyToManyField(
-        'self',
-        symmetrical=True,
-        blank=True,
-        verbose_name='Conjoint(e)s',
-    )
+    spouses = models.ManyToManyField('self', symmetrical=True, blank=True)
 
     biometric_enrolled = models.BooleanField('Biométrie activée', default=False)
-    biometric_embedding = models.TextField(
-        'Empreinte faciale (chiffrée)', blank=True, null=True
-    )
+    biometric_embedding = models.TextField('Empreinte faciale (chiffrée)', blank=True, null=True)
 
     generation = models.IntegerField('Génération', default=0)
 
@@ -80,8 +148,8 @@ class FamilyMember(models.Model):
         verbose_name_plural = 'Membres de famille'
         ordering = ['generation', 'last_name', 'first_name']
         indexes = [
-            models.Index(fields=['owner', 'last_name']),
-            models.Index(fields=['owner', 'generation']),
+            models.Index(fields=['family', 'last_name']),
+            models.Index(fields=['family', 'generation']),
         ]
 
     def __str__(self):
@@ -100,49 +168,50 @@ class FamilyMember(models.Model):
         return list(self.children.values_list('id', flat=True))
 
 
-def recalculate_generations(user):
-    """
-    Recalcule la génération de TOUS les membres d'un utilisateur.
-    
-    Algorithme :
-      - Racine (aucun parent) → génération 0
-      - Enfant → génération = max(parents.generation) + 1
-      - Détection de cycles (filet de sécurité)
-    
-    Appelée après chaque create/update/delete structurel.
-    """
+def recalculate_generations(family):
+    """Recalcule la génération de tous les membres d'une famille."""
     members = list(
-        FamilyMember.objects.filter(owner=user).prefetch_related('parents')
+        FamilyMember.objects.filter(family=family).prefetch_related('parents')
     )
     generation_map = {}
     visiting = set()
 
-    def calc_generation(member):
-        if member.id in generation_map:
-            return generation_map[member.id]
-        if member.id in visiting:
+    def calc(m):
+        if m.id in generation_map:
+            return generation_map[m.id]
+        if m.id in visiting:
             return 0
-        visiting.add(member.id)
-
-        parents = list(member.parents.all())
-        if not parents:
-            gen = 0
-        else:
-            gen = max(calc_generation(p) for p in parents) + 1
-
-        generation_map[member.id] = gen
-        visiting.discard(member.id)
+        visiting.add(m.id)
+        parents = list(m.parents.all())
+        gen = 0 if not parents else max(calc(p) for p in parents) + 1
+        generation_map[m.id] = gen
+        visiting.discard(m.id)
         return gen
 
-    for member in members:
-        calc_generation(member)
+    for m in members:
+        calc(m)
 
     to_update = []
-    for member in members:
-        new_gen = generation_map.get(member.id, 0)
-        if member.generation != new_gen:
-            member.generation = new_gen
-            to_update.append(member)
-
+    for m in members:
+        new_gen = generation_map.get(m.id, 0)
+        if m.generation != new_gen:
+            m.generation = new_gen
+            to_update.append(m)
     if to_update:
         FamilyMember.objects.bulk_update(to_update, ['generation'])
+
+
+def get_or_create_personal_family(user):
+    """Retourne la famille personnelle d'un user (la crée si besoin)."""
+    family = Family.objects.filter(
+        memberships__user=user,
+        memberships__role='owner',
+    ).first()
+    if family:
+        return family
+    family = Family.objects.create(
+        name=f"Famille de {user.username}",
+        created_by=user,
+    )
+    FamilyMembership.objects.create(family=family, user=user, role='owner')
+    return family
