@@ -100,7 +100,8 @@ def find_common_ancestor(family, a_id, b_id):
     members = {m.id: m for m in family.family_members.prefetch_related('parents')}
 
     def ancestors(mid):
-        res = {}
+        # ⭐ self inclus à distance 0 (fix bug common_ancestor null)
+        res = {mid: 0}
         queue = deque([(mid, 0)])
         seen = {mid}
         while queue:
@@ -120,6 +121,9 @@ def find_common_ancestor(family, a_id, b_id):
     common = set(a_anc) & set(b_anc)
     if not common:
         return None
+
+    # Pour éviter de retourner A ou B lui-même si pas pertinent :
+    # on garde tous les candidats mais on trie par distance totale
     best_id = min(common, key=lambda cid: a_anc[cid] + b_anc[cid])
     return {
         'id': best_id,
