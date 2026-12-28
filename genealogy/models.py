@@ -6,13 +6,11 @@ import uuid
 
 
 class Family(models.Model):
-    """Une famille = un arbre généalogique partagé entre plusieurs users."""
     name = models.CharField('Nom de la famille', max_length=200)
     slug = models.SlugField('Slug', unique=True, max_length=250)
     description = models.TextField('Description', blank=True, null=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
         related_name='families_created',
     )
     created_at = models.DateTimeField('Créée le', auto_now_add=True)
@@ -39,18 +37,14 @@ class Family(models.Model):
 
 
 class FamilyMembership(models.Model):
-    """Lien User ↔ Family avec rôle."""
     ROLE_CHOICES = [
         ('owner', 'Propriétaire'),
         ('editor', 'Éditeur'),
         ('viewer', 'Lecteur'),
     ]
-    family = models.ForeignKey(
-        Family, on_delete=models.CASCADE, related_name='memberships',
-    )
+    family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='memberships')
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
         related_name='family_memberships',
     )
     role = models.CharField('Rôle', max_length=20, choices=ROLE_CHOICES, default='viewer')
@@ -66,21 +60,19 @@ class FamilyMembership(models.Model):
 
 
 class FamilyInvite(models.Model):
-    """Invitation en attente pour un email qui n'a pas encore de compte."""
     family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='invites')
     email = models.EmailField('Email invité')
     role = models.CharField(max_length=20, choices=FamilyMembership.ROLE_CHOICES, default='editor')
     token = models.UUIDField('Token', default=uuid.uuid4, unique=True)
     invited_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL, null=True, related_name='invites_sent',
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        related_name='invites_sent',
     )
     created_at = models.DateTimeField(auto_now_add=True)
     accepted = models.BooleanField(default=False)
     accepted_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL, null=True, blank=True,
-        related_name='invites_accepted',
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='invites_accepted',
     )
     accepted_at = models.DateTimeField(null=True, blank=True)
 
@@ -90,27 +82,18 @@ class FamilyInvite(models.Model):
 
 
 class FamilyMember(models.Model):
-    """Un membre de l'arbre (personne physique, pas un user)."""
-
     GENDER_CHOICES = [
         ('M', 'Homme'),
         ('F', 'Femme'),
         ('O', 'Autre'),
     ]
 
-    # ⭐ NOUVEAU — La famille de rattachement (null pour members legacy avant migration)
     family = models.ForeignKey(
-        Family,
-        on_delete=models.CASCADE,
-        related_name='family_members',
-        null=True, blank=True,
-        verbose_name='Famille',
+        Family, on_delete=models.CASCADE, related_name='family_members',
+        null=True, blank=True, verbose_name='Famille',
     )
-
-    # Conservé pour traçabilité (créateur initial)
     owner = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
         related_name='family_members_created',
         verbose_name='Créateur',
     )
@@ -169,7 +152,6 @@ class FamilyMember(models.Model):
 
 
 def recalculate_generations(family):
-    """Recalcule la génération de tous les membres d'une famille."""
     members = list(
         FamilyMember.objects.filter(family=family).prefetch_related('parents')
     )
@@ -202,10 +184,8 @@ def recalculate_generations(family):
 
 
 def get_or_create_personal_family(user):
-    """Retourne la famille personnelle d'un user (la crée si besoin)."""
     family = Family.objects.filter(
-        memberships__user=user,
-        memberships__role='owner',
+        memberships__user=user, memberships__role='owner',
     ).first()
     if family:
         return family
@@ -215,3 +195,44 @@ def get_or_create_personal_family(user):
     )
     FamilyMembership.objects.create(family=family, user=user, role='owner')
     return family
+
+
+# ══════════════════════════════════════════════════════════════════
+# ⭐ NOUVEAU — QCM GÉNÉALOGIQUE (Phase 5.1)
+# ══════════════════════════════════════════════════════════════════
+
+class QcmSubmission(models.Model):
+    """Soumission du questionnaire généalogique (4 niveaux)."""
+    STATUS_CHOICES = [
+        ('draft', 'Brouillon'),
+        ('submitted', 'Soumis'),
+        ('generated', 'Arbre généré'),
+    ]
+
+    submission_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+        related_name='qcm_submissions',
+    )
+    family = models.ForeignKey(
+        Family, on_delete=models.CASCADE,
+        related_name='qcm_submissions',
+    )
+    current_level = models.IntegerField('Niveau courant', default=1)
+    status = models.CharField('Statut', max_length=20, choices=STATUS_CHOICES, default='draft')
+
+    data = models.JSONField('Données QCM', default=dict)
+
+    generated_at = models.DateTimeField('Arbre généré le', null=True, blank=True)
+    generated_member_ids = models.JSONField('IDs membres générés', default=list)
+
+    created_at = models.DateTimeField('Créé le', auto_now_add=True)
+    updated_at = models.DateTimeField('Modifié le', auto_now=True)
+
+    class Meta:
+        verbose_name = 'Soumission QCM'
+        verbose_name_plural = 'Soumissions QCM'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"QCM {self.submission_id.hex[:8]} — {self.user.username} ({self.status})"

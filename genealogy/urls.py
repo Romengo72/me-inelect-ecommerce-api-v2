@@ -3,18 +3,19 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
 from . import views
+from . import qcm_views
 
 router = DefaultRouter()
 router.register('members', views.FamilyMemberViewSet, basename='family-member')
 
 urlpatterns = [
-    # v1 (legacy, garde la compatibilité)
+    # v1 legacy
     path('access/', views.genealogy_access, name='genealogy-access'),
     path('tree/', views.genealogy_tree, name='genealogy-tree'),
     path('stats/', views.genealogy_stats, name='genealogy-stats'),
     path('', include(router.urls)),
 
-    # v2 — families (NOUVEAU)
+    # v2 families
     path('families/', views.families_list_create, name='families-list-create'),
     path('families/accept-invite/', views.family_accept_invite, name='family-accept-invite'),
     path('families/<int:family_id>/', views.family_detail, name='family-detail'),
@@ -27,4 +28,9 @@ urlpatterns = [
     path('families/<int:family_id>/search/', views.family_search, name='family-search'),
     path('families/<int:family_id>/relationship/',
          views.family_relationship, name='family-relationship'),
+
+    # ⭐ NOUVEAU — QCM généalogique (Phase 5.1)
+    path('qcm/current/', qcm_views.qcm_current, name='qcm-current'),
+    path('qcm/save/', qcm_views.qcm_save, name='qcm-save'),
+    path('qcm/submit/', qcm_views.qcm_submit, name='qcm-submit'),
 ]
