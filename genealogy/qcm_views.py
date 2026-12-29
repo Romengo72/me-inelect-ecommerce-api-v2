@@ -1,7 +1,9 @@
 # genealogy/qcm_views.py
+# ⭐ v3 : find_or_create + partner + children (famille proche du demandeur)
 from datetime import date, datetime
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from rest_framework import status
@@ -16,10 +18,7 @@ from .models import (
 from .qcm_serializers import QcmSubmissionSerializer
 
 
-# ─── Helpers ─────────────────────────────────────────────
-
 def _parse_date(value):
-    """Accepte 'YYYY-MM-DD', 'DD/MM/YYYY', ou int (année seule) → date ou None."""
     if not value:
         return None
     if isinstance(value, int):
@@ -39,23 +38,40 @@ def _parse_date(value):
 
 
 def _clean(data, key):
-    """Récupère une sous-dict non-vide."""
     v = data.get(key) if isinstance(data, dict) else None
     return v if isinstance(v, dict) else {}
 
 
-def _create_member(family, owner, data, gender, default_last_name='', default_is_living=True):
-    """Crée un FamilyMember depuis un dict QCM. Retourne (member, created_bool)."""
+def _find_or_create_member(family, owner, data, gender, default_last_name='', default_is_living=True):
     if not data or not (data.get('first_name') or '').strip():
         return None, False
 
     first_name = (data.get('first_name') or '').strip()
     last_name = (data.get('last_name') or default_last_name or '').strip()
+    birth_date = _parse_date(data.get('birth_date')) or _parse_date(data.get('birth_year'))
 
-    birth_date = (
-        _parse_date(data.get('birth_date'))
-        or _parse_date(data.get('birth_year'))
+    existing_qs = FamilyMember.objects.filter(
+        family=family,
+        first_name__iexact=first_name,
+        last_name__iexact=last_name,
     )
+    existing = existing_qs.first()
+
+    # ⭐ Si birth_dates fournies et différentes → personnes différentes
+    if existing and birth_date and existing.birth_date and existing.birth_date != birth_date:
+        existing = None
+
+    if existing:
+        updated_fields = []
+        if not existing.birth_date and birth_date:
+            existing.birth_date = birth_date
+            updated_fields.append('birth_date')
+        if not existing.birth_place and data.get('birth_place'):
+            existing.birth_place = data.get('birth_place')
+            updated_fields.append('birth_place')
+        if updated_fields:
+            existing.save(update_fields=updated_fields)
+        return existing, False
 
     member = FamilyMember.objects.create(
         family=family,
@@ -71,35 +87,23 @@ def _create_member(family, owner, data, gender, default_last_name='', default_is
     return member, True
 
 
-# ─── GET /api/genealogy/qcm/current/ ────────────────────
-
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def qcm_current(request):
-    """Retourne le brouillon QCM courant (ou en crée un nouveau)."""
     family = get_or_create_personal_family(request.user)
-
     draft = QcmSubmission.objects.filter(
         user=request.user, family=family, status='draft',
     ).order_by('-created_at').first()
-
     if not draft:
         draft = QcmSubmission.objects.create(
             user=request.user, family=family, data={}, current_level=1,
         )
-
     return Response(QcmSubmissionSerializer(draft).data)
 
-
-# ─── POST /api/genealogy/qcm/save/ ──────────────────────
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def qcm_save(request):
-    """
-    Autosave d'un brouillon.
-    Body: {"submission_id": "<uuid>", "current_level": 2, "data": {...}}
-    """
     sid = request.data.get('submission_id')
     family = get_or_create_personal_family(request.user)
 
@@ -111,9 +115,7 @@ def qcm_save(request):
         except QcmSubmission.DoesNotExist:
             return Response({'error': "Brouillon introuvable."}, status=404)
     else:
-        sub = QcmSubmission.objects.create(
-            user=request.user, family=family, data={},
-        )
+        sub = QcmSubmission.objects.create(user=request.user, family=family, data={})
 
     if 'data' in request.data:
         sub.data = request.data['data'] or {}
@@ -123,19 +125,12 @@ def qcm_save(request):
         except (ValueError, TypeError):
             pass
     sub.save()
-
     return Response(QcmSubmissionSerializer(sub).data)
 
-
-# ─── POST /api/genealogy/qcm/submit/ ────────────────────
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def qcm_submit(request):
-    """
-    Soumet le QCM et génère l'arbre (transaction atomique).
-    Body: {"data": {...}, "family_id": optional}
-    """
     data = request.data.get('data') or {}
     if not isinstance(data, dict):
         return Response({'error': "Le champ 'data' doit être un objet JSON."}, status=400)
@@ -147,7 +142,6 @@ def qcm_submit(request):
             status=400,
         )
 
-    # Récupérer la famille (soit family_id fourni, soit famille perso)
     family_id = request.data.get('family_id')
     if family_id:
         try:
@@ -157,113 +151,152 @@ def qcm_submit(request):
     else:
         family = get_or_create_personal_family(request.user)
 
-    # Transaction atomique : si une étape plante, rien n'est créé
     try:
         with transaction.atomic():
-            created_ids = _generate_tree_from_qcm(request.user, family, data)
+            created_ids, reused_ids = _generate_tree_from_qcm(request.user, family, data)
     except ValueError as e:
         return Response({'error': str(e)}, status=400)
     except Exception as e:
         return Response({'error': f"Erreur génération : {e}"}, status=500)
 
-    # Marquer la soumission
     sub = QcmSubmission.objects.create(
         user=request.user,
         family=family,
         data=data,
         status='generated',
         generated_at=timezone.now(),
-        generated_member_ids=created_ids,
+        generated_member_ids=created_ids + reused_ids,
     )
 
     return Response({
         'submission_id': str(sub.submission_id),
         'family_id': family.id,
         'created_count': len(created_ids),
-        'created_member_ids': created_ids,
-        'message': f"Arbre généré avec {len(created_ids)} membre(s).",
+        'reused_count': len(reused_ids),
+        'created_member_ids': created_ids + reused_ids,
+        'message': f"Arbre mis à jour : {len(created_ids)} créé(s), {len(reused_ids)} réutilisé(s).",
     }, status=201)
 
 
-# ─── Génération arbre depuis QCM ────────────────────────
-
 def _generate_tree_from_qcm(user, family, data):
-    """Crée tous les FamilyMember depuis les 4 niveaux du QCM. Retourne les IDs."""
+    """Crée/réutilise membres depuis QCM (self + partner + children + parents + grandparents + great-grandparents)."""
     created_ids = []
-    self_data = _clean(data, 'self')
+    reused_ids = []
 
-    # ── Niveau 1 : SELF ──────────────────────────────────
-    self_member, ok = _create_member(
+    def track(member, created):
+        if not member:
+            return
+        if created:
+            created_ids.append(member.id)
+        elif member.id not in reused_ids:
+            reused_ids.append(member.id)
+
+    # ─── NIVEAU 1 : SELF ───────────────────────────────────
+    self_data = _clean(data, 'self')
+    self_member, created = _find_or_create_member(
         family, user, self_data,
         gender=self_data.get('gender', 'O'),
         default_is_living=True,
     )
-    if not ok or not self_member:
+    if not self_member:
         raise ValueError("self: prénom/nom requis.")
-    created_ids.append(self_member.id)
+    track(self_member, created)
 
-    # ── Niveau 2 : PARENTS ───────────────────────────────
+    # ─── ⭐ NIVEAU 1 bis : PARTNER (conjoint du self) ─────
+    partner_data = _clean(data, 'partner')
+    partner_member = None
+    if partner_data and (partner_data.get('first_name') or '').strip():
+        self_gender = self_data.get('gender', 'O')
+        default_partner_gender = 'F' if self_gender == 'M' else ('M' if self_gender == 'F' else 'O')
+        partner_member, c = _find_or_create_member(
+            family, user, partner_data,
+            gender=partner_data.get('gender', default_partner_gender),
+            default_last_name=self_member.last_name,
+            default_is_living=True,
+        )
+        if partner_member:
+            self_member.spouses.add(partner_member)
+            track(partner_member, c)
+
+    # ─── ⭐ NIVEAU 1 ter : CHILDREN (enfants du self) ─────
+    children_data = data.get('children') or []
+    if isinstance(children_data, list):
+        for child_data in children_data:
+            if not isinstance(child_data, dict):
+                continue
+            if not (child_data.get('first_name') or '').strip():
+                continue
+            child, c = _find_or_create_member(
+                family, user, child_data,
+                gender=child_data.get('gender', 'O'),
+                default_last_name=self_member.last_name,
+                default_is_living=True,
+            )
+            if child:
+                child.parents.add(self_member)
+                if partner_member:
+                    child.parents.add(partner_member)
+                track(child, c)
+
+    # ─── NIVEAU 2 : PARENTS ───────────────────────────────
     parents = _clean(data, 'parents')
-    father, _ = _create_member(
+    father, c1 = _find_or_create_member(
         family, user, _clean(parents, 'father'),
         gender='M',
         default_last_name=self_member.last_name,
         default_is_living=True,
     )
-    mother, _ = _create_member(
+    mother, c2 = _find_or_create_member(
         family, user, _clean(parents, 'mother'),
         gender='F',
         default_last_name='',
         default_is_living=True,
     )
-
     if father:
         self_member.parents.add(father)
-        created_ids.append(father.id)
+        track(father, c1)
     if mother:
         self_member.parents.add(mother)
-        created_ids.append(mother.id)
+        track(mother, c2)
     if father and mother:
         father.spouses.add(mother)
 
-    # ── Niveau 3 : GRANDS-PARENTS ────────────────────────
+    # ─── NIVEAU 3 : GRANDS-PARENTS ────────────────────────
     gp = _clean(data, 'grandparents')
-
-    pgf, _ = _create_member(
+    pgf, c1 = _find_or_create_member(
         family, user, _clean(gp, 'paternal_grandfather'),
         gender='M', default_last_name=(father.last_name if father else self_member.last_name),
         default_is_living=False,
     )
-    pgm, _ = _create_member(
+    pgm, c2 = _find_or_create_member(
         family, user, _clean(gp, 'paternal_grandmother'),
         gender='F', default_is_living=False,
     )
     if father and pgf:
-        father.parents.add(pgf); created_ids.append(pgf.id)
+        father.parents.add(pgf); track(pgf, c1)
     if father and pgm:
-        father.parents.add(pgm); created_ids.append(pgm.id)
+        father.parents.add(pgm); track(pgm, c2)
     if pgf and pgm:
         pgf.spouses.add(pgm)
 
-    mgf, _ = _create_member(
+    mgf, c1 = _find_or_create_member(
         family, user, _clean(gp, 'maternal_grandfather'),
         gender='M', default_last_name=(mother.maiden_name or mother.last_name if mother else ''),
         default_is_living=False,
     )
-    mgm, _ = _create_member(
+    mgm, c2 = _find_or_create_member(
         family, user, _clean(gp, 'maternal_grandmother'),
         gender='F', default_is_living=False,
     )
     if mother and mgf:
-        mother.parents.add(mgf); created_ids.append(mgf.id)
+        mother.parents.add(mgf); track(mgf, c1)
     if mother and mgm:
-        mother.parents.add(mgm); created_ids.append(mgm.id)
+        mother.parents.add(mgm); track(mgm, c2)
     if mgf and mgm:
         mgf.spouses.add(mgm)
 
-    # ── Niveau 4 : ARRIÈRE-GRANDS-PARENTS ────────────────
+    # ─── NIVEAU 4 : ARRIÈRE-GRANDS-PARENTS ────────────────
     ggp = _clean(data, 'great_grandparents')
-
     mapping = [
         ('paternal_grandfather_father', pgf, 'M'),
         ('paternal_grandfather_mother', pgf, 'F'),
@@ -277,7 +310,7 @@ def _generate_tree_from_qcm(user, family, data):
     for key, child, gender in mapping:
         if not child:
             continue
-        gg, _ = _create_member(
+        gg, c = _find_or_create_member(
             family, user, _clean(ggp, key),
             gender=gender,
             default_last_name=child.last_name,
@@ -285,9 +318,7 @@ def _generate_tree_from_qcm(user, family, data):
         )
         if gg:
             child.parents.add(gg)
-            created_ids.append(gg.id)
+            track(gg, c)
 
-    # Recalcul des générations
     recalculate_generations(family)
-
-    return created_ids
+    return created_ids, reused_ids
