@@ -1,9 +1,9 @@
 # genealogy/qcm_views.py
-# ⭐ v3 : find_or_create + partner + children (famille proche du demandeur)
+# ⭐ v4 : find_or_create avec fuzzy matching (évite doublons sur re-soumission)
 from datetime import date, datetime
+from difflib import SequenceMatcher
 
 from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from rest_framework import status
@@ -12,7 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import (
-    FamilyMember, Family, FamilyMembership, QcmSubmission,
+    FamilyMember, Family, QcmSubmission,
     recalculate_generations, get_or_create_personal_family,
 )
 from .qcm_serializers import QcmSubmissionSerializer
@@ -42,6 +42,32 @@ def _clean(data, key):
     return v if isinstance(v, dict) else {}
 
 
+def _similar(a, b, threshold=0.70):
+    """Fuzzy match : gère 'Jean' ~ 'Jean Barre', 'Roger' ~ 'Roger Brice'."""
+    if not a or not b:
+        return False
+    a_n = str(a).lower().strip()
+    b_n = str(b).lower().strip()
+    if a_n == b_n:
+        return True
+    if a_n in b_n or b_n in a_n:
+        return True
+    return SequenceMatcher(None, a_n, b_n).ratio() >= threshold
+
+
+def _find_fuzzy_match(family, first_name, last_name, birth_date):
+    """Cherche un membre existant (fuzzy). Skip si birth_dates conflictuelles."""
+    for m in FamilyMember.objects.filter(family=family):
+        # Skip si dates de naissance conflictuelles
+        if birth_date and m.birth_date and m.birth_date != birth_date:
+            continue
+        # Last name strict (0.85), first name fuzzy (0.70)
+        if _similar(m.last_name, last_name, threshold=0.85) and \
+           _similar(m.first_name, first_name, threshold=0.70):
+            return m
+    return None
+
+
 def _find_or_create_member(family, owner, data, gender, default_last_name='', default_is_living=True):
     if not data or not (data.get('first_name') or '').strip():
         return None, False
@@ -50,18 +76,22 @@ def _find_or_create_member(family, owner, data, gender, default_last_name='', de
     last_name = (data.get('last_name') or default_last_name or '').strip()
     birth_date = _parse_date(data.get('birth_date')) or _parse_date(data.get('birth_year'))
 
-    existing_qs = FamilyMember.objects.filter(
+    # 1) Exact match
+    existing = FamilyMember.objects.filter(
         family=family,
         first_name__iexact=first_name,
         last_name__iexact=last_name,
-    )
-    existing = existing_qs.first()
+    ).first()
 
-    # ⭐ Si birth_dates fournies et différentes → personnes différentes
     if existing and birth_date and existing.birth_date and existing.birth_date != birth_date:
         existing = None
 
+    # 2) Fuzzy match si pas d'exact
+    if not existing:
+        existing = _find_fuzzy_match(family, first_name, last_name, birth_date)
+
     if existing:
+        # Enrichir
         updated_fields = []
         if not existing.birth_date and birth_date:
             existing.birth_date = birth_date
@@ -71,6 +101,7 @@ def _find_or_create_member(family, owner, data, gender, default_last_name='', de
             updated_fields.append('birth_place')
         if updated_fields:
             existing.save(update_fields=updated_fields)
+        print(f'[QCM] Réutilisé (fuzzy): {existing.first_name} {existing.last_name} (id={existing.id})')
         return existing, False
 
     member = FamilyMember.objects.create(
@@ -84,6 +115,7 @@ def _find_or_create_member(family, owner, data, gender, default_last_name='', de
         birth_place=(data.get('birth_place') or None),
         is_living=bool(data.get('is_living', default_is_living)),
     )
+    print(f'[QCM] Créé: {member.first_name} {member.last_name} (id={member.id})')
     return member, True
 
 
@@ -179,7 +211,6 @@ def qcm_submit(request):
 
 
 def _generate_tree_from_qcm(user, family, data):
-    """Crée/réutilise membres depuis QCM (self + partner + children + parents + grandparents + great-grandparents)."""
     created_ids = []
     reused_ids = []
 
@@ -191,7 +222,7 @@ def _generate_tree_from_qcm(user, family, data):
         elif member.id not in reused_ids:
             reused_ids.append(member.id)
 
-    # ─── NIVEAU 1 : SELF ───────────────────────────────────
+    # SELF
     self_data = _clean(data, 'self')
     self_member, created = _find_or_create_member(
         family, user, self_data,
@@ -202,7 +233,7 @@ def _generate_tree_from_qcm(user, family, data):
         raise ValueError("self: prénom/nom requis.")
     track(self_member, created)
 
-    # ─── ⭐ NIVEAU 1 bis : PARTNER (conjoint du self) ─────
+    # PARTNER
     partner_data = _clean(data, 'partner')
     partner_member = None
     if partner_data and (partner_data.get('first_name') or '').strip():
@@ -218,7 +249,7 @@ def _generate_tree_from_qcm(user, family, data):
             self_member.spouses.add(partner_member)
             track(partner_member, c)
 
-    # ─── ⭐ NIVEAU 1 ter : CHILDREN (enfants du self) ─────
+    # CHILDREN
     children_data = data.get('children') or []
     if isinstance(children_data, list):
         for child_data in children_data:
@@ -238,7 +269,7 @@ def _generate_tree_from_qcm(user, family, data):
                     child.parents.add(partner_member)
                 track(child, c)
 
-    # ─── NIVEAU 2 : PARENTS ───────────────────────────────
+    # PARENTS
     parents = _clean(data, 'parents')
     father, c1 = _find_or_create_member(
         family, user, _clean(parents, 'father'),
@@ -248,20 +279,16 @@ def _generate_tree_from_qcm(user, family, data):
     )
     mother, c2 = _find_or_create_member(
         family, user, _clean(parents, 'mother'),
-        gender='F',
-        default_last_name='',
-        default_is_living=True,
+        gender='F', default_last_name='', default_is_living=True,
     )
     if father:
-        self_member.parents.add(father)
-        track(father, c1)
+        self_member.parents.add(father); track(father, c1)
     if mother:
-        self_member.parents.add(mother)
-        track(mother, c2)
+        self_member.parents.add(mother); track(mother, c2)
     if father and mother:
         father.spouses.add(mother)
 
-    # ─── NIVEAU 3 : GRANDS-PARENTS ────────────────────────
+    # GRANDPARENTS
     gp = _clean(data, 'grandparents')
     pgf, c1 = _find_or_create_member(
         family, user, _clean(gp, 'paternal_grandfather'),
@@ -295,7 +322,7 @@ def _generate_tree_from_qcm(user, family, data):
     if mgf and mgm:
         mgf.spouses.add(mgm)
 
-    # ─── NIVEAU 4 : ARRIÈRE-GRANDS-PARENTS ────────────────
+    # GREAT-GRANDPARENTS
     ggp = _clean(data, 'great_grandparents')
     mapping = [
         ('paternal_grandfather_father', pgf, 'M'),

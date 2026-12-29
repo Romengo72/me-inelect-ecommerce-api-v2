@@ -1,5 +1,6 @@
 # genealogy/views.py
 import json
+from django.db import transaction
 import requests
 
 from django.conf import settings
@@ -25,6 +26,7 @@ from .serializers import (
     FamilyInviteSerializer,
 )
 from .services import find_relationship, search_family
+from difflib import SequenceMatcher
 
 
 # ════════════════════════════════════════════════════════════════
@@ -614,4 +616,66 @@ def cinetpay_notify_genealogy(request):
     return Response({
         'ok': True,
         'message': f"Accès généalogie activé pour {user.username}.",
+    })
+
+    # ════════════════════════════════════════════════════════════════
+# MERGE — Fusion manuelle de 2 membres (doublons)
+# ════════════════════════════════════════════════════════════════
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def merge_members(request):
+    """
+    POST /api/genealogy/members/merge/
+    Body: {"source_id": 12, "target_id": 5}
+    Fusionne source dans target : transfère relations, enrichit, supprime source.
+    """
+    source_id = request.data.get('source_id')
+    target_id = request.data.get('target_id')
+
+    if not source_id or not target_id:
+        return Response({'error': "source_id et target_id requis."}, status=400)
+    if int(source_id) == int(target_id):
+        return Response({'error': "Impossible de fusionner un membre avec lui-même."}, status=400)
+
+    try:
+        source = FamilyMember.objects.get(id=source_id)
+        target = FamilyMember.objects.get(id=target_id)
+    except FamilyMember.DoesNotExist:
+        return Response({'error': "Membre introuvable."}, status=404)
+
+    if source.family_id != target.family_id:
+        return Response({'error': "Membres de familles différentes."}, status=400)
+
+    # Vérifier accès à la famille
+    if not FamilyMembership.objects.filter(family=source.family, user=request.user).exists():
+        return Response({'error': "Accès refusé."}, status=403)
+
+    with transaction.atomic():
+        # Transfert parents
+        for p in source.parents.all():
+            if p.id != target.id:
+                target.parents.add(p)
+        # Transfert conjoints
+        for s in source.spouses.all():
+            if s.id != target.id:
+                target.spouses.add(s)
+        # Transfert enfants
+        for c in source.children.all():
+            if c.id != target.id:
+                target.children.add(c)
+        # Enrichir target
+        for field in ['birth_date', 'birth_place', 'death_date', 'death_place', 'biography', 'maiden_name', 'photo']:
+            if not getattr(target, field) and getattr(source, field):
+                setattr(target, field, getattr(source, field))
+        target.save()
+        # Supprimer source
+        source.delete()
+        # Recalculer générations
+        recalculate_generations(target.family)
+
+    return Response({
+        'status': 'ok',
+        'target_id': target.id,
+        'message': f"Fusionné dans {target.first_name} {target.last_name}",
     })
