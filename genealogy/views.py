@@ -26,6 +26,7 @@ from .serializers import (
     FamilyInviteSerializer,
 )
 from .services import find_relationship, search_family
+from .search_identity import search_identity
 from difflib import SequenceMatcher
 
 
@@ -679,3 +680,261 @@ def merge_members(request):
         'target_id': target.id,
         'message': f"Fusionné dans {target.first_name} {target.last_name}",
     })
+
+
+# ════════════════════════════════════════════════════════════════
+# ⭐ PHASE 5.3 — Recherche inter-familles + Contact + Public toggle
+# ════════════════════════════════════════════════════════════════
+
+from .models import SpouseLink, ParentChildLink, ContactRequest
+
+
+# ─── Toggle public/privé d'une famille ──────────────────────────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def toggle_family_public(request, family_id):
+    """POST /api/genealogy/families/:id/toggle-public/
+    Body: {"is_public": true/false, "public_alias": "...", "allow_contact": true/false}
+    """
+    family, membership = _get_family_access(request.user, family_id, 'owner')
+    if not family:
+        return Response(
+            {'error': "Seul le propriétaire peut modifier la visibilité."},
+            status=403,
+        )
+
+    if 'is_public' in request.data:
+        family.is_public = bool(request.data['is_public'])
+    if 'public_alias' in request.data:
+        family.public_alias = (request.data['public_alias'] or '')[:200]
+    if 'allow_contact' in request.data:
+        family.allow_contact = bool(request.data['allow_contact'])
+
+    family.save(update_fields=['is_public', 'public_alias', 'allow_contact'])
+
+    return Response({
+        'family_id': family.id,
+        'is_public': family.is_public,
+        'public_alias': family.public_alias,
+        'allow_contact': family.allow_contact,
+    })
+
+
+# ─── Recherche identité dans toutes les familles publiques ──────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def search_identity_view(request):
+    """POST /api/genealogy/search-identity/
+    Body: {"first_name": "Jean", "last_name": "Ebalé",
+           "birth_year": 1972, "birth_place": "Yaoundé", "region": "Cameroun"}
+    """
+    if not user_has_genealogy_access(request.user):
+        return Response({'error': "Accès refusé."}, status=403)
+
+    first_name = (request.data.get('first_name') or '').strip()
+    last_name = (request.data.get('last_name') or '').strip()
+    birth_place = (request.data.get('birth_place') or '').strip()
+    region = (request.data.get('region') or '').strip()
+
+    if not (first_name or last_name):
+        return Response(
+            {'error': "Nom ou prénom requis pour la recherche."},
+            status=400,
+        )
+
+    birth_year = request.data.get('birth_year')
+    try:
+        birth_year = int(birth_year) if birth_year else None
+    except (ValueError, TypeError):
+        birth_year = None
+
+    results = search_identity(
+        request.user, first_name, last_name, birth_year,
+        birth_place, region,
+    )
+
+    return Response({
+        'query': {
+            'first_name': first_name,
+            'last_name': last_name,
+            'birth_year': birth_year,
+            'birth_place': birth_place,
+            'region': region,
+        },
+        'count': len(results),
+        'results': results,
+    })
+
+
+# ─── Envoyer une demande de contact à une famille publique ──────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def send_contact_request(request, family_id):
+    """POST /api/genealogy/families/:id/contact-request/
+    Body: {"target_family_id": 5, "message": "Bonjour...",
+           "matched_member_from": 12, "matched_member_to": 7,
+           "match_score": 87.5}
+    """
+    family, membership = _get_family_access(request.user, family_id, 'editor')
+    if not family:
+        return Response(
+            {'error': "Vous devez être éditeur ou propriétaire de votre famille."},
+            status=403,
+        )
+
+    target_family_id = request.data.get('target_family_id')
+    message = (request.data.get('message') or '').strip()
+
+    if not target_family_id:
+        return Response({'error': "target_family_id requis."}, status=400)
+    if len(message) < 10:
+        return Response(
+            {'error': "Le message doit contenir au moins 10 caractères."},
+            status=400,
+        )
+
+    try:
+        target_family = Family.objects.get(id=target_family_id, is_public=True)
+    except Family.DoesNotExist:
+        return Response(
+            {'error': "Famille cible introuvable ou non publique."},
+            status=404,
+        )
+
+    if target_family.id == family.id:
+        return Response(
+            {'error': "Vous ne pouvez pas contacter votre propre famille."},
+            status=400,
+        )
+
+    if not target_family.allow_contact:
+        return Response(
+            {'error': "Cette famille n'accepte pas les demandes de contact."},
+            status=400,
+        )
+
+    if ContactRequest.objects.filter(
+        from_family=family, to_family=target_family, status='pending',
+    ).exists():
+        return Response(
+            {'error': "Une demande de contact est déjà en attente."},
+            status=400,
+        )
+
+    try:
+        match_score = float(request.data.get('match_score', 0) or 0)
+    except (ValueError, TypeError):
+        match_score = 0.0
+
+    cr = ContactRequest.objects.create(
+        from_family=family,
+        to_family=target_family,
+        from_user=request.user,
+        matched_member_from_id=request.data.get('matched_member_from'),
+        matched_member_to_id=request.data.get('matched_member_to'),
+        match_score=match_score,
+        message=message,
+    )
+
+    return Response({
+        'id': cr.id,
+        'status': cr.status,
+        'message': "Demande envoyée. La famille cible sera notifiée.",
+    }, status=201)
+
+
+# ─── Mes demandes (reçues + envoyées) ───────────────────────────
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def my_contact_requests(request):
+    """GET /api/genealogy/contact-requests/"""
+    family_ids = list(FamilyMembership.objects.filter(
+        user=request.user,
+    ).values_list('family_id', flat=True))
+
+    received = ContactRequest.objects.filter(
+        to_family_id__in=family_ids,
+    ).select_related(
+        'from_family', 'to_family', 'matched_member_from',
+        'matched_member_to', 'from_user',
+    ).order_by('-created_at')[:50]
+
+    sent = ContactRequest.objects.filter(
+        from_family_id__in=family_ids,
+    ).select_related(
+        'from_family', 'to_family', 'matched_member_from',
+        'matched_member_to', 'from_user',
+    ).order_by('-created_at')[:50]
+
+    def serialize(cr, direction):
+        return {
+            'id': cr.id,
+            'direction': direction,
+            'from_family': {
+                'id': cr.from_family.id,
+                'name': cr.from_family.public_alias or cr.from_family.name,
+            },
+            'to_family': {
+                'id': cr.to_family.id,
+                'name': cr.to_family.public_alias or cr.to_family.name,
+            },
+            'from_username': cr.from_user.username,
+            'matched_member_from': str(cr.matched_member_from) if cr.matched_member_from else None,
+            'matched_member_to': str(cr.matched_member_to) if cr.matched_member_to else None,
+            'match_score': cr.match_score,
+            'message': cr.message,
+            'status': cr.status,
+            'response_message': cr.response_message,
+            'created_at': cr.created_at.isoformat(),
+            'responded_at': cr.responded_at.isoformat() if cr.responded_at else None,
+        }
+
+    return Response({
+        'received': [serialize(c, 'received') for c in received],
+        'sent': [serialize(c, 'sent') for c in sent],
+    })
+
+
+# ─── Répondre à une demande de contact ──────────────────────────
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def respond_contact_request(request, request_id):
+    """POST /api/genealogy/contact-requests/:id/respond/
+    Body: {"action": "accept"|"decline", "response_message": "..."}
+    """
+    try:
+        cr = ContactRequest.objects.get(id=request_id)
+    except ContactRequest.DoesNotExist:
+        return Response({'error': "Demande introuvable."}, status=404)
+
+    if not FamilyMembership.objects.filter(
+        family=cr.to_family, user=request.user, role='owner',
+    ).exists():
+        return Response(
+            {'error': "Seul le propriétaire de la famille cible peut répondre."},
+            status=403,
+        )
+
+    if cr.status != 'pending':
+        return Response(
+            {'error': "Cette demande a déjà été traitée."},
+            status=400,
+        )
+
+    action = request.data.get('action')
+    if action not in ('accept', 'decline'):
+        return Response(
+            {'error': "action doit être 'accept' ou 'decline'."},
+            status=400,
+        )
+
+    cr.status = 'accepted' if action == 'accept' else 'declined'
+    cr.response_message = request.data.get('response_message', '')[:2000]
+    cr.responded_at = timezone.now()
+    cr.save(update_fields=['status', 'response_message', 'responded_at'])
+
+    return Response({
+        'id': cr.id,
+        'status': cr.status,
+        'message': f"Demande {'acceptée' if action == 'accept' else 'refusée'}.",
+    })    

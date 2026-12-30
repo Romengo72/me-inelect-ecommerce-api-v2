@@ -10,11 +10,23 @@ class Family(models.Model):
     slug = models.SlugField('Slug', unique=True, max_length=250)
     description = models.TextField('Description', blank=True, null=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
         related_name='families_created',
     )
     created_at = models.DateTimeField('Créée le', auto_now_add=True)
     updated_at = models.DateTimeField('Modifiée le', auto_now=True)
+
+    # ⭐ Phase 5.3 — visibilité publique
+    is_public = models.BooleanField(
+        'Visible dans la recherche publique', default=False,
+    )
+    public_alias = models.CharField(
+        'Alias public', max_length=200, blank=True,
+    )
+    allow_contact = models.BooleanField(
+        'Accepte les demandes de contact', default=True,
+    )
 
     class Meta:
         verbose_name = 'Famille'
@@ -236,3 +248,177 @@ class QcmSubmission(models.Model):
 
     def __str__(self):
         return f"QCM {self.submission_id.hex[:8]} — {self.user.username} ({self.status})"
+
+# ══════════════════════════════════════════════════════════════════
+# ⭐ PHASE 5.3 — Polygamie + Reconnaissance + Recherche inter-familles
+# ══════════════════════════════════════════════════════════════════
+
+
+# ─── Ajouter à Family : `is_public`, `public_alias`, `allow_contact` ───
+# ⚠️ Ces 3 champs doivent être ajoutés DANS la classe Family existante.
+# Localise la fin de la classe Family et ajoute ces 3 lignes juste avant `def save(self, ...)` :
+#
+#     is_public = models.BooleanField('Visible dans la recherche publique', default=False)
+#     public_alias = models.CharField('Alias public', max_length=200, blank=True,
+#                                      help_text='Nom affiché dans la recherche (peut être anonymisé)')
+#     allow_contact = models.BooleanField('Accepte les demandes de contact', default=True)
+
+
+class SpouseLink(models.Model):
+    """Métadonnées relation conjugale — adapté à la POLYGAMIE africaine.
+    
+    - Une personne peut avoir plusieurs conjoints (M2M `spouses` existant)
+    - Chaque lien porte : type de mariage, rang (1ère épouse / 2ème), statut
+    """
+    MARRIAGE_TYPE = [
+        ('civil', 'Mariage civil'),
+        ('customary', 'Mariage coutumier'),
+        ('religious', 'Mariage religieux'),
+        ('cohabitation', 'Union libre'),
+        ('partner', 'Partenariat'),
+    ]
+    
+    family = models.ForeignKey(
+        'Family', on_delete=models.CASCADE, related_name='spouse_links',
+    )
+    person = models.ForeignKey(
+        'FamilyMember', on_delete=models.CASCADE,
+        related_name='spouse_links_as_person',
+    )
+    spouse = models.ForeignKey(
+        'FamilyMember', on_delete=models.CASCADE,
+        related_name='spouse_links_as_spouse',
+    )
+    
+    marriage_type = models.CharField(
+        'Type de mariage', max_length=20, choices=MARRIAGE_TYPE, default='civil',
+    )
+    rank = models.IntegerField(
+        'Rang (polygamie)', default=1,
+        help_text='1ère épouse/époux, 2ème, 3ème...',
+    )
+    is_active = models.BooleanField('Union active', default=True)
+    is_divorced = models.BooleanField('Divorcé(e)', default=False)
+    start_date = models.DateField('Début union', null=True, blank=True)
+    end_date = models.DateField('Fin union', null=True, blank=True)
+    notes = models.TextField('Notes', blank=True)
+    
+    class Meta:
+        verbose_name = 'Relation conjugale'
+        verbose_name_plural = 'Relations conjugales'
+        unique_together = ('person', 'spouse')
+        indexes = [
+            models.Index(fields=['family', 'person']),
+            models.Index(fields=['family', 'spouse']),
+        ]
+    
+    def __str__(self):
+        return f"{self.person} ↔ {self.spouse} ({self.marriage_type}, rang {self.rank})"
+
+
+class ParentChildLink(models.Model):
+    """Métadonnées filiation — adapté aux situations africaines :
+    
+    - Biologique reconnu (acte de naissance)
+    - Biologique NON reconnu (enfant hors mariage non déclaré)
+    - Adopté (adoption simple ou plénière)
+    - Enfant du conjoint (belle-fille / beau-fils, non biologiquement lié)
+    - Contesté (conflit d'héritage)
+    """
+    RELATION_TYPE = [
+        ('biological', 'Biologique'),
+        ('adopted', 'Adopté(e)'),
+        ('step', 'Enfant du conjoint'),
+        ('foster', 'Famille d\'accueil'),
+        ('unknown', 'Filiation inconnue'),
+    ]
+    RECOGNITION_STATUS = [
+        ('recognized', 'Reconnu(e)'),
+        ('unrecognized', 'Non reconnu(e)'),
+        ('pending', 'Reconnaissance en attente'),
+        ('contested', 'Contesté(e)'),
+    ]
+    
+    family = models.ForeignKey(
+        'Family', on_delete=models.CASCADE, related_name='parent_child_links',
+    )
+    parent = models.ForeignKey(
+        'FamilyMember', on_delete=models.CASCADE, related_name='links_as_parent',
+    )
+    child = models.ForeignKey(
+        'FamilyMember', on_delete=models.CASCADE, related_name='links_as_child',
+    )
+    
+    relation_type = models.CharField(
+        'Type de filiation', max_length=20, choices=RELATION_TYPE, default='biological',
+    )
+    recognition_status = models.CharField(
+        'Statut de reconnaissance', max_length=20,
+        choices=RECOGNITION_STATUS, default='recognized',
+    )
+    recognition_date = models.DateField('Date de reconnaissance', null=True, blank=True)
+    legal_document = models.URLField(
+        'Acte / Document légal (scan)', max_length=500, blank=True,
+        help_text='URL Cloudinary du scan (acte de naissance, jugement)',
+    )
+    is_disputed = models.BooleanField(
+        'Contesté (conflit d\'héritage)', default=False,
+    )
+    notes = models.TextField('Notes', blank=True)
+    
+    class Meta:
+        verbose_name = 'Lien parent-enfant'
+        verbose_name_plural = 'Liens parent-enfant'
+        unique_together = ('parent', 'child')
+        indexes = [
+            models.Index(fields=['family', 'parent']),
+            models.Index(fields=['family', 'child']),
+        ]
+    
+    def __str__(self):
+        return f"{self.parent} → {self.child} ({self.relation_type}, {self.recognition_status})"
+
+
+class ContactRequest(models.Model):
+    """Demande de mise en relation entre deux familles (après match identité)."""
+    STATUS = [
+        ('pending', 'En attente'),
+        ('accepted', 'Acceptée'),
+        ('declined', 'Refusée'),
+    ]
+    
+    from_family = models.ForeignKey(
+        'Family', on_delete=models.CASCADE, related_name='contact_requests_sent',
+    )
+    to_family = models.ForeignKey(
+        'Family', on_delete=models.CASCADE, related_name='contact_requests_received',
+    )
+    from_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+        related_name='contact_requests_sent',
+    )
+    
+    matched_member_from = models.ForeignKey(
+        'FamilyMember', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='contact_matches_from',
+    )
+    matched_member_to = models.ForeignKey(
+        'FamilyMember', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='contact_matches_to',
+    )
+    match_score = models.FloatField('Score de similarité (%)', default=0)
+    
+    message = models.TextField('Message', max_length=2000)
+    status = models.CharField('Statut', max_length=20, choices=STATUS, default='pending')
+    
+    created_at = models.DateTimeField(auto_now_add=True)
+    responded_at = models.DateTimeField(null=True, blank=True)
+    response_message = models.TextField('Réponse', blank=True)
+    
+    class Meta:
+        verbose_name = 'Demande de contact'
+        verbose_name_plural = 'Demandes de contact'
+        ordering = ['-created_at']
+    
+    def __str__(self):
+        return f"{self.from_family.name} → {self.to_family.name} ({self.status})"        

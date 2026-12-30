@@ -12,7 +12,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import (
-    FamilyMember, Family, QcmSubmission,
+    FamilyMember, Family, FamilyMembership, QcmSubmission,
+    SpouseLink, ParentChildLink,
     recalculate_generations, get_or_create_personal_family,
 )
 from .qcm_serializers import QcmSubmissionSerializer
@@ -233,23 +234,57 @@ def _generate_tree_from_qcm(user, family, data):
         raise ValueError("self: prénom/nom requis.")
     track(self_member, created)
 
-    # PARTNER
-    partner_data = _clean(data, 'partner')
-    partner_member = None
-    if partner_data and (partner_data.get('first_name') or '').strip():
-        self_gender = self_data.get('gender', 'O')
-        default_partner_gender = 'F' if self_gender == 'M' else ('M' if self_gender == 'F' else 'O')
-        partner_member, c = _find_or_create_member(
-            family, user, partner_data,
-            gender=partner_data.get('gender', default_partner_gender),
+   # ⭐ PARTNERS (polygamie — liste)
+    partners_data = data.get('partners') or []
+    if isinstance(partners_data, dict):
+        # compatibilité ancien format (partner singulier)
+        partners_data = [partners_data]
+
+    partner_members = []
+    self_gender = self_data.get('gender', 'O')
+    default_partner_gender = 'F' if self_gender == 'M' else ('M' if self_gender == 'F' else 'O')
+
+    for p_idx, p_data in enumerate(partners_data):
+        if not isinstance(p_data, dict) or not (p_data.get('first_name') or '').strip():
+            continue
+        p_member, c = _find_or_create_member(
+            family, user, p_data,
+            gender=p_data.get('gender', default_partner_gender),
             default_last_name=self_member.last_name,
             default_is_living=True,
         )
-        if partner_member:
-            self_member.spouses.add(partner_member)
-            track(partner_member, c)
+        if not p_member:
+            continue
 
-    # CHILDREN
+        self_member.spouses.add(p_member)
+
+        # ⭐ Métadonnées mariage (SpouseLink)
+        SpouseLink.objects.update_or_create(
+            person=self_member, spouse=p_member,
+            defaults={
+                'family': family,
+                'marriage_type': p_data.get('marriage_type', 'civil'),
+                'rank': p_data.get('rank', p_idx + 1),
+                'is_active': p_data.get('is_active', True),
+                'is_divorced': p_data.get('is_divorced', False),
+                'notes': p_data.get('notes', ''),
+            },
+        )
+        SpouseLink.objects.update_or_create(
+            person=p_member, spouse=self_member,
+            defaults={
+                'family': family,
+                'marriage_type': p_data.get('marriage_type', 'civil'),
+                'rank': 1,
+                'is_active': p_data.get('is_active', True),
+                'is_divorced': p_data.get('is_divorced', False),
+            },
+        )
+
+        partner_members.append(p_member)
+        track(p_member, c)
+
+    # ⭐ CHILDREN (avec reconnaissance + lien au conjoint spécifique)
     children_data = data.get('children') or []
     if isinstance(children_data, list):
         for child_data in children_data:
@@ -257,17 +292,58 @@ def _generate_tree_from_qcm(user, family, data):
                 continue
             if not (child_data.get('first_name') or '').strip():
                 continue
+
             child, c = _find_or_create_member(
                 family, user, child_data,
                 gender=child_data.get('gender', 'O'),
                 default_last_name=self_member.last_name,
                 default_is_living=True,
             )
-            if child:
-                child.parents.add(self_member)
-                if partner_member:
-                    child.parents.add(partner_member)
-                track(child, c)
+            if not child:
+                continue
+
+            # ─── Reconnaissance nuancée
+            recognition = child_data.get('recognition_status', 'recognized')
+            is_adopted = bool(child_data.get('is_adopted', False)) or recognition == 'adopted'
+            relation_type = 'adopted' if is_adopted else child_data.get('relation_type', 'biological')
+            is_disputed = bool(child_data.get('is_disputed', False))
+
+            # ─── Lien self → child
+            child.parents.add(self_member)
+            ParentChildLink.objects.update_or_create(
+                parent=self_member, child=child,
+                defaults={
+                    'family': family,
+                    'relation_type': relation_type,
+                    'recognition_status': recognition if not is_adopted else 'recognized',
+                    'is_disputed': is_disputed,
+                    'notes': child_data.get('recognition_notes', ''),
+                },
+            )
+
+            # ─── Lien conjoint spécifique → child (si partner_index fourni)
+            p_idx = child_data.get('partner_index')
+            chosen_partner = None
+            if p_idx is not None and isinstance(p_idx, int):
+                if 0 <= p_idx < len(partner_members):
+                    chosen_partner = partner_members[p_idx]
+            elif partner_members:
+                # Par défaut : premier conjoint
+                chosen_partner = partner_members[0]
+
+            if chosen_partner:
+                child.parents.add(chosen_partner)
+                ParentChildLink.objects.update_or_create(
+                    parent=chosen_partner, child=child,
+                    defaults={
+                        'family': family,
+                        'relation_type': relation_type,
+                        'recognition_status': recognition if not is_adopted else 'recognized',
+                        'is_disputed': is_disputed,
+                    },
+                )
+
+            track(child, c)
 
     # PARENTS
     parents = _clean(data, 'parents')
