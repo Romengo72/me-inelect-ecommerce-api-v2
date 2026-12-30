@@ -136,6 +136,21 @@ class FamilyMemberViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        if self.action == 'create':
+            family_id = self.request.data.get('family_id')
+            if family_id:
+                try:
+                    family = Family.objects.get(
+                        id=family_id,
+                        memberships__user=self.request.user,
+                    )
+                    context['family'] = family
+                except (Family.DoesNotExist, ValueError, TypeError):
+                    pass
+        return context    
+
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         if not user_has_genealogy_access(request.user):
