@@ -1,12 +1,9 @@
 # genealogy/serializers.py
 from rest_framework import serializers
+from django.conf import settings
 from .models import (
-    FamilyMember,
-    Family,
-    FamilyMembership,
-    FamilyInvite,
-    recalculate_generations,
-    get_or_create_personal_family,
+    FamilyMember, Family, FamilyMembership, FamilyInvite,
+    recalculate_generations, get_or_create_personal_family,
 )
 
 
@@ -36,8 +33,13 @@ class FamilySerializer(serializers.ModelSerializer):
             'id', 'name', 'slug', 'description',
             'created_by_username', 'created_at', 'updated_at',
             'member_count', 'my_role',
+            # ⭐ Phase 5.3 — visibilité publique
+            'is_public', 'public_alias', 'allow_contact',
         )
-        read_only_fields = ('id', 'slug', 'created_by_username', 'created_at', 'updated_at')
+        read_only_fields = (
+            'id', 'slug', 'created_by_username', 'created_at', 'updated_at',
+            'member_count', 'my_role',
+        )
 
     def get_member_count(self, obj):
         return obj.family_members.count()
@@ -87,8 +89,8 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at',
         )
         read_only_fields = (
-            'id', 'family_id', 'generation', 'children_ids', 'biometric_enrolled',
-            'photo', 'created_at', 'updated_at',
+            'id', 'family_id', 'generation', 'children_ids',
+            'biometric_enrolled', 'photo', 'created_at', 'updated_at',
         )
 
     def get_children_ids(self, obj):
@@ -102,27 +104,50 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
             return s
         request = self.context.get('request')
         if request:
-            from django.conf import settings
             return request.build_absolute_uri(
                 settings.MEDIA_URL.rstrip('/') + '/' + s.lstrip('/')
             )
         return s
 
     def validate(self, data):
+        """
+        ⭐ v3 : validation family-based (partage familial autorisé).
+        Un user peut lier des membres si les deux appartiennent à une famille commune.
+        """
         request = self.context.get('request')
         if not request or not request.user.is_authenticated:
             return data
-        owner_id = request.user.id
+
+        # Familles accessibles à l'user
+        user_family_ids = set(
+            FamilyMembership.objects.filter(
+                user=request.user,
+            ).values_list('family_id', flat=True)
+        )
+        # Fallback legacy : membres dont l'user est owner
+        owner_family_ids = set(
+            FamilyMember.objects.filter(
+                owner=request.user, family__isnull=False,
+            ).values_list('family_id', flat=True)
+        )
+        accessible_family_ids = user_family_ids | owner_family_ids
+
         for field_name in ('parents', 'spouses'):
             related = data.get(field_name, [])
             for member in related:
-                if member.owner_id != owner_id:
+                # Le membre lié doit être dans une famille accessible
+                if member.family_id and member.family_id not in accessible_family_ids:
                     raise serializers.ValidationError({
-                        field_name: "Ce membre n'appartient pas à votre arbre."
+                        field_name: (
+                            "Ce membre n'appartient pas à une de vos familles."
+                        )
                     })
+                # Interdit de se lier soi-même
                 if self.instance and member.id == self.instance.id:
                     raise serializers.ValidationError({
-                        field_name: "Un membre ne peut pas être son propre parent ou conjoint."
+                        field_name: (
+                            "Un membre ne peut pas être son propre parent ou conjoint."
+                        )
                     })
         return data
 
@@ -155,6 +180,7 @@ class FamilyMemberSerializer(serializers.ModelSerializer):
             instance.parents.set(parents)
         if spouses is not None:
             instance.spouses.set(spouses)
+        # ⭐ v3 : recalculate_generations utilise FAMILY (pas owner)
         if instance.family:
             recalculate_generations(instance.family)
         instance.refresh_from_db()
