@@ -422,3 +422,114 @@ class ContactRequest(models.Model):
     
     def __str__(self):
         return f"{self.from_family.name} → {self.to_family.name} ({self.status})"        
+
+    # ══════════════════════════════════════════════════════════════════
+# ⭐ PHASE 5.4 — AI AGGREGATOR (FamilySearch + WikiTree)
+# ══════════════════════════════════════════════════════════════════
+
+
+class AIResearchJob(models.Model):
+    """Une session de recherche IA (déclenchée par l'usager)."""
+    STATUS = [
+        ('pending', 'En attente'),
+        ('running', 'En cours'),
+        ('completed', 'Terminé'),
+        ('failed', 'Échoué'),
+    ]
+    family = models.ForeignKey(
+        Family, on_delete=models.CASCADE, related_name='research_jobs',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+        related_name='research_jobs',
+    )
+    status = models.CharField(
+        'Statut', max_length=20, choices=STATUS, default='pending',
+    )
+    progress = models.IntegerField('Progression (%)', default=0)
+    current_step = models.CharField(
+        'Étape courante', max_length=200, blank=True, default='',
+    )
+    started_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    error_message = models.TextField('Erreur', blank=True, default='')
+    sources_queried = models.JSONField(
+        'Sources interrogées', default=list, blank=True,
+    )
+    members_found_count = models.IntegerField('Membres trouvés', default=0)
+    discoveries_count = models.IntegerField('Découvertes', default=0)
+    auto_added_count = models.IntegerField('Ajoutés auto', default=0)
+
+    class Meta:
+        verbose_name = 'Recherche IA'
+        verbose_name_plural = 'Recherches IA'
+        ordering = ['-started_at']
+
+    def __str__(self):
+        return f"Job #{self.id} — {self.family.name} ({self.status})"
+
+
+class AIDiscovery(models.Model):
+    """
+    Une découverte faite par l'IA dans une base externe.
+    
+    ⭐ Philosophie : ce n'est PAS une suggestion à valider.
+    C'est une INFORMATION DE DÉCOUVERTE.
+    - confidence >= 85% : auto-ajoutée à l'arbre
+    - confidence < 85% : affichée comme info (pas ajoutée, mais visible)
+    """
+    job = models.ForeignKey(
+        AIResearchJob, on_delete=models.CASCADE, related_name='discoveries',
+    )
+    family = models.ForeignKey(
+        Family, on_delete=models.CASCADE, related_name='ai_discoveries',
+    )
+
+    # ─── Personne trouvée
+    first_name = models.CharField('Prénom', max_length=120)
+    last_name = models.CharField('Nom', max_length=120)
+    birth_date = models.DateField('Date de naissance', null=True, blank=True)
+    birth_place = models.CharField('Lieu de naissance', max_length=200, blank=True, default='')
+    death_date = models.DateField('Date de décès', null=True, blank=True)
+    death_place = models.CharField('Lieu de décès', max_length=200, blank=True, default='')
+    gender = models.CharField('Genre', max_length=1, blank=True, default='O')
+    biography = models.TextField('Biographie', blank=True, default='')
+
+    # ─── Lien avec un membre de la famille
+    related_to_member = models.ForeignKey(
+        FamilyMember, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='ai_discoveries',
+    )
+    relationship_type = models.CharField(
+        'Type de relation', max_length=50, blank=True, default='parent',
+    )
+
+    # ─── Confiance + source
+    confidence = models.FloatField('Confiance (%)', default=0)
+    source = models.CharField('Source', max_length=50)  # 'familysearch', 'wikitree'
+    source_url = models.URLField('URL source', max_length=500, blank=True, default='')
+    source_record_id = models.CharField(
+        'ID enregistrement source', max_length=200, blank=True, default='',
+    )
+    raw_data = models.JSONField('Données brutes', default=dict, blank=True)
+
+    # ─── État (auto-ajout)
+    added_to_tree = models.BooleanField('Ajoutée à l\'arbre', default=False)
+    added_member = models.ForeignKey(
+        FamilyMember, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='from_discovery',
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Découverte IA'
+        verbose_name_plural = 'Découvertes IA'
+        ordering = ['-confidence']
+        indexes = [
+            models.Index(fields=['family', 'source']),
+            models.Index(fields=['family', 'confidence']),
+        ]
+
+    def __str__(self):
+        return f"{self.first_name} {self.last_name} ({self.source}, {self.confidence}%)"
